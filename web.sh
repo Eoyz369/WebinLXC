@@ -1,5 +1,5 @@
 #!/bin/sh
-# web.sh V0.12 - nginx 管理脚本（安装 / 启停 / 网站 / 反向代理 / 部署 / 端口）
+# web.sh V0.14 - nginx 管理脚本（安装 / 启停 / 网站 / 反向代理 / 部署 / 端口）
 
 if [ -z "${BASH_VERSION:-}" ]; then
     _web_bash=""
@@ -61,7 +61,7 @@ if [ -n "${BASH_VERSION:-}" ]; then
 fi
 export LANG=C.UTF-8 LC_ALL=C.UTF-8
 
-VERSION="V0.12"
+VERSION="V0.14"
 
 # ---------- 更新地址 ----------
 UPDATE_URL="https://raw.githubusercontent.com/Eoyz369/WebinLXC/main/web.sh"
@@ -2151,8 +2151,12 @@ site_manage(){
         hr
         mi2 1 "编辑网站" 2 "启用 / 停用"
         mi2 3 "改端口" 4 "查看配置"
-        mi 5 "重命名" "给网站换个名字"
-        mi 6 "删除网站" "删除网站配置和记录" "$RED"
+        if [ "$S_TYPE" = "static" ]; then
+            mi2 5 "重命名" 6 "远程部署"
+            mi 7 "删除网站" "删除网站配置和记录" "$RED"
+        else
+            mi2 5 "重命名" 6 "删除网站"
+        fi
         mi_back
         _menu_read "请选择： " || return 0
         case "$_MENU_INPUT" in
@@ -2175,11 +2179,23 @@ site_manage(){
                 pause ;;
             5) rename_site "$name"; pause; return 0 ;;
             6)
-                delete_site "$name"
-                pause
-                return 0 ;;
+                if [ "$S_TYPE" = "static" ]; then
+                    deploy_remote "$name"
+                    pause
+                else
+                    delete_site "$name"
+                    pause
+                    return 0
+                fi ;;
+            7)
+                if [ "$S_TYPE" = "static" ]; then
+                    delete_site "$name"
+                    pause
+                    return 0
+                fi
+                _bad_choice "输入 0-6" ;;
             0|q|Q) return 0 ;;
-            *) _bad_choice "输入 0-6" ;;
+            *) if [ "$S_TYPE" = "static" ]; then _bad_choice "输入 0-7"; else _bad_choice "输入 0-6"; fi ;;
         esac
     done
 }
@@ -2517,7 +2533,7 @@ menu(){
         echo
         section "网站"
         mi2 1 "网站管理" 2 "新建静态网站"
-        mi2 3 "新建反向代理" 4 "远程部署"
+        mi2 3 "新建反向代理" 4 "远程上传"
         echo
         section "系统"
         mi2 5 "nginx 服务" 6 "端口管理"
@@ -2566,8 +2582,8 @@ web.sh $VERSION — 独立 nginx 管理脚本（安装 / 启停 / 网站 / 反�
     （文件名 web-<name>.conf），不会改动你手写的其它网站。
   · 静态网站默认目录 /var/www/<name>；新建/编辑静态网站时可开启 SPA 回退
     （try_files $uri $uri/ /index.html），适合 Vue / React 等前端打包产物。
-  · 主菜单 4「远程部署」：输入压缩包 URL（zip / tar.gz / tar.xz / tar.bz2 / tar），
-    下载解压后自动剥离单层目录，部署到所选静态网站目录（可选清空或合并覆盖）。
+  · 远程上传：主菜单 4 或 网站管理 → 选网站 → 6 远程部署，输入压缩包 URL（zip / tar.gz /
+    tar.xz / tar.bz2 / tar），下载解压后自动剥离单层目录，部署到该静态网站目录（可选清空或合并覆盖）。
   · 每个网站可监听不同端口（listen <port>，默认 80）；创建/编辑/改端口时自动检查
     网站间同端口域名重叠、端口被非 nginx 进程占用（占用时询问是否继续）。
     主菜单 6「端口管理」可查看网站端口占用、修改网站端口、一键冲突检查。
