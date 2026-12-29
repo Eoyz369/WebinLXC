@@ -1,27 +1,6 @@
 #!/bin/sh
-# ↑ 故意用 /bin/sh 而不是 /usr/bin/env bash：
-#   「env」在核到 CRLF 时会去找一个名叫 "bash\r" 的程序，直接失败且
-#   没有任何补救机会（那时脚本代码一行都还没执行）。而内核本身解析
-#   `#!` 时是**忽略行尾 \r** 的，所以写死 /bin/sh 反而更耐操。
-#   下面是 sh 兼容的引导段：确认有 bash 后立刻把控制权交回 bash，
-#   并顺手把 CRLF 修掉，之后全部逻辑仍由 bash 执行。
-# ============================================================
-# web.sh V0.1 - 独立 nginx 管理脚本（安装 / 启停 / 站点 / 反向代理 / 远程部署 / 端口管理）
-#
-# 完全独立运行，不依赖任何其它脚本，也不改动其它脚本的配置。
-# 支持 Debian / Ubuntu / CentOS / Rocky / Alma / Fedora / Alpine / Arch / openSUSE，
-# systemd / OpenRC / sysvinit / 无 init 环境都能跑。
-# 特别适配 LXC 容器：容器内「有 systemctl 但 PID 1 不是 systemd」时自动改用
-# sysvinit（/etc/init.d）或直接进程方式，不会卡死在 systemctl 报错上。
-# 静态站点支持 SPA 回退（try_files $uri $uri/ /index.html），
-# 支持从 URL 远程下载 zip / tar 包并解压部署到站点目录。
-# 每个站点独立监听端口，创建/编辑/改端口时自动检查端口冲突与占用。
-# ============================================================
+# web.sh V0.2 - nginx 管理脚本（安装 / 启停 / 网站 / 反向代理 / 部署 / 端口）
 
-# ---------- sh 引导段（必须保持 POSIX 兼容，不能用 bash 语法） ----------
-# 目标：把 CRLF 修掉，再用 bash 重新执行自己。
-# 判定方式：不看 $0、不比对路径（$0 在 `sh -c` / 管道场景下不可靠），
-#   直接看当前解释器是不是 bash —— 只要不是，就无条件换成 bash 再跑一次。
 if [ -z "${BASH_VERSION:-}" ]; then
     _web_bash=""
     for _c in /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash /bin/sh; do
@@ -31,8 +10,6 @@ if [ -z "${BASH_VERSION:-}" ]; then
         *bash) : ;;
         *) echo "错误：未找到 bash，本脚本需要 bash 运行（请先安装：apt install bash / apk add bash）" >&2; exit 1 ;;
     esac
-    # 修 CRLF：只要检测到 \r 就转一份干净的再用 bash 跑
-    # 检测用 tr 而不是 `grep -qU`：-U 是 GNU grep 专有选项，BusyBox 不认。
     _web_self="$0"
     if [ -r "$_web_self" ] && [ "$(tr -cd '\r' < "$_web_self" 2>/dev/null | wc -c)" -gt 0 ] 2>/dev/null; then
         if tr -d '\r' < "$_web_self" > "${_web_self}.lf.tmp" 2>/dev/null; then
@@ -63,32 +40,26 @@ if [ -z "${BASH_VERSION:-}" ]; then
     echo "错误：本脚本需要 bash 运行，当前解释器不支持。" >&2
     exit 1
 fi
-# ============================================================
-# 以下为 bash 实现
-# ============================================================
 
 set -u
-# 刻意不使用 `set -e`：脚本大量依赖 `cmd || fallback` 的探测式写法，
-# 失败属于正常分支；改为显式 warn/return 处理。
 if [ -n "${BASH_VERSION:-}" ]; then
     set -o pipefail
 fi
 export LANG=C.UTF-8 LC_ALL=C.UTF-8
 
-VERSION="V0.1"
+VERSION="V0.2"
 
 # ---------- 更新地址 ----------
-# 改成你的 GitHub 仓库 raw 地址；留占位时「检测更新」会提示未配置。
-UPDATE_URL="https://raw.githubusercontent.com/USER/REPO/main/web.sh"
+UPDATE_URL="https://raw.githubusercontent.com/Eoyz369/WebinLXC/main/web.sh"
 
 # ---------- 路径常量 ----------
 WEB_ETC="/etc/web.sh"                          # web.sh 自己的数据目录
-SITE_META_DIR="${WEB_ETC}/sites"               # 站点记录（<name>.meta）
-SITE_DISABLED_DIR="${WEB_ETC}/disabled"        # 停用站点的 conf 暂存
+SITE_META_DIR="${WEB_ETC}/sites"               # 网站记录（<name>.meta）
+SITE_DISABLED_DIR="${WEB_ETC}/disabled"        # 停用网站的 conf 暂存
 NGINX_MAIN_CONF="/etc/nginx/nginx.conf"
 NGINX_INSTALL_LOG="/tmp/web-sh-nginx-install.log"
 NGINX_UNINSTALL_LOG="/tmp/web-sh-nginx-uninstall.log"
-SITE_CONF_PREFIX="web-"                        # 站点配置文件名前缀：web-<name>.conf
+SITE_CONF_PREFIX="web-"                        # 网站配置文件名前缀：web-<name>.conf
 
 # ---------- 全局状态（set -u 下先声明） ----------
 OS="unknown"; VER=""; INIT="none"
@@ -230,7 +201,7 @@ kv(){
 # 菜单项：编号弱化、标题加粗、说明灰字按显示宽度对齐 12 列。
 mi(){
     local no="$1" title="$2" desc="${3:-}" color="${4:-}"
-    printf '  %s%2s%s  ' "$DIM" "$no" "$RESET"
+    printf '  %s%s)%s  ' "$DIM" "$no" "$RESET"
     if [ -n "$color" ]; then
         printf '%s%s%s%s' "$BOLD" "$color" "$title" "$RESET"
     else
@@ -244,10 +215,43 @@ mi(){
     fi
     printf '\n'
 }
-mi_back(){ printf '  %s%2s  %s%s\n' "$DIM" "0" "返回（q）" "$RESET"; }
+mi_back(){ printf '  %s0)%s  %s返回（q）%s\n' "$DIM" "$RESET" "$DIM" "$RESET"; }
 section(){ printf '  %s── %s ──%s\n' "$DIM" "$1" "$RESET"; }
 
-# 按显示宽度左对齐（用于列表表格）。
+mi2(){
+    local n1="$1" t1="$2" n2="${3:-}" t2="${4:-}" pad
+    printf '  %s%s)%s  %s%s%s' "$DIM" "$n1" "$RESET" "$BOLD" "$t1" "$RESET"
+    if [ -n "$n2" ]; then
+        dwcalc "$t1"
+        pad=$(( 26 - _DW )); [ "$pad" -lt 1 ] && pad=1
+        printf '%*s  %s%s)%s  %s%s%s' "$pad" "" "$DIM" "$n2" "$RESET" "$BOLD" "$t2" "$RESET"
+    fi
+    printf '\n'
+}
+
+_local_ip(){
+    local ip=""
+    if command -v hostname >/dev/null 2>&1; then
+        ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
+    fi
+    if [ -z "$ip" ] && command -v ip >/dev/null 2>&1; then
+        ip="$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -n1)"
+    fi
+    printf '%s' "$ip"
+}
+
+_site_at(){
+    local idx="$1" i=0 n
+    for n in $(site_names); do
+        i=$((i + 1))
+        if [ "$i" = "$idx" ]; then
+            _PICKED_SITE="$n"
+            return 0
+        fi
+    done
+    return 1
+}
+
 _pad(){
     local s="$1" width="$2" w n
     dwcalc "$s"; w=$_DW
@@ -413,7 +417,7 @@ detect_nginx_dir(){
     VHOST_DIR="${d%/}"
 }
 
-# 站点配置候选目录（探测失手时依次重试）
+# 网站配置候选目录（探测失手时依次重试）
 _nginx_conf_candidates(){
     printf '%s\n' \
         "${VHOST_DIR:-}" \
@@ -445,7 +449,7 @@ _web_place_verify(){
         if ! printf '%s\n' "$out" | grep -qF "$base"; then
             rm -f "$tmp" 2>/dev/null || true
             VHOST_DIR="${d%/}"
-            ok "站点配置改放到 ${target}（原目录的 nginx 上下文不允许 server）"
+            ok "网站配置改放到 ${target}（原目录的 nginx 上下文不允许 server）"
             return 0
         fi
         rm -f "$target" 2>/dev/null || true
@@ -453,7 +457,7 @@ _web_place_verify(){
     done
     rm -f "$tmp" 2>/dev/null || true
     rm -f "$cur" 2>/dev/null || true
-    warn "nginx 各候选目录都放不下站点配置，已删除 ${cur} 以免拖垮 nginx"
+    warn "nginx 各候选目录都放不下网站配置，已删除 ${cur} 以免拖垮 nginx"
     info "请确认 vhost 目录：grep -n 'include' /etc/nginx/nginx.conf"
     return 1
 }
@@ -736,7 +740,7 @@ _nginx_log_path(){
     printf '%s' "$p"
 }
 
-# ---------- 站点元数据 ----------
+# ---------- 网站元数据 ----------
 site_names(){
     local f b
     [ -d "$SITE_META_DIR" ] || return 0
@@ -794,13 +798,19 @@ site_conf_file(){
 
 # 校验：名称 / 域名 / 端口 / 路径 / 后端地址
 is_valid_name(){
-    local n="$1"
+    local n="$1" i c
     [ -n "$n" ] || return 1
     [ "${#n}" -le 40 ] || return 1
     case "$n" in
-        [!A-Za-z0-9]*) return 1 ;;
-        *[!A-Za-z0-9._-]*) return 1 ;;
+        .*|-*|*/*|*[[:space:]]*|*[[:cntrl:]]*) return 1 ;;
     esac
+    for ((i = 0; i < ${#n}; i++)); do
+        c="${n:i:1}"
+        case "$c" in
+            [A-Za-z0-9._-]) ;;
+            [ -~]) return 1 ;;
+        esac
+    done
     return 0
 }
 
@@ -855,7 +865,7 @@ _port_owner(){
     printf '%s' "$out"
 }
 
-# 检查站点间冲突：同端口且域名有交集。有冲突输出对方站点名并返回 0，否则返回 1。
+# 检查网站间冲突：同端口且域名有交集。有冲突输出对方网站名并返回 0，否则返回 1。
 # 注意：内部会调用 site_meta_load 改写全局 S_*，调用方务必用 $(...) 子 shell 调用。
 _site_port_conflict(){
     local port="$1" domain="$2" exclude="${3:-}" name a b hit=0
@@ -878,20 +888,20 @@ _site_port_conflict(){
     return 1
 }
 
-# 站点端口检查：通过返回 0；冲突/被占用且用户不继续返回 1（调用方应重问）
-# $1 端口 $2 域名（逗号分隔） $3 排除的站点名（编辑/改端口时排除自己）
+# 网站端口检查：通过返回 0；冲突/被占用且用户不继续返回 1（调用方应重问）
+# $1 端口 $2 域名（逗号分隔） $3 排除的网站名（编辑/改端口时排除自己）
 _port_check_for_site(){
     local port="$1" domain="$2" exclude="${3:-}" c="" owner=""
     c="$(_site_port_conflict "$port" "$domain" "$exclude" 2>/dev/null || true)"
     if [ -n "$c" ]; then
-        warn "端口 ${port} 已被站点 ${c} 使用且域名重叠（${domain}），请换端口或改域名"
+        warn "端口 ${port} 已被网站 ${c} 使用且域名重叠（${domain}），请换端口或改域名"
         return 1
     fi
     if _port_listening "$port"; then
         owner="$(_port_owner "$port" 2>/dev/null || true)"
         case "$owner" in
             *nginx*)
-                # 端口正由 nginx 监听：同端口多站点按域名分流，合法
+                # 端口正由 nginx 监听：同端口多网站按域名分流，合法
                 return 0 ;;
         esac
         if [ -n "$owner" ]; then
@@ -942,7 +952,7 @@ ipv6_enabled(){
     return 0
 }
 
-# 根据站点记录渲染 nginx 站点配置到 stdout
+# 根据网站记录渲染 nginx 网站配置到 stdout
 site_render_conf(){
     local name="$1" domain_list slug ipv6=0
     site_meta_load "$name" || return 1
@@ -950,7 +960,7 @@ site_render_conf(){
     domain_list="$(trim "$domain_list")"
     ipv6_enabled && ipv6=1
     printf '# managed by web.sh - site: %s (type: %s)\n' "$name" "$S_TYPE"
-    printf '# 由 web.sh 生成；改站点请用 web.sh 菜单，不要手改本文件。\n'
+    printf '# 由 web.sh 生成；改网站请用 web.sh 菜单，不要手改本文件。\n'
     if [ "$S_TYPE" = "proxy" ]; then
         slug="$(printf '%s' "$name" | tr '.-' '__')"
         if [ "$S_WS" = "1" ]; then
@@ -1028,49 +1038,47 @@ _site_counts(){
     done
 }
 
-# 列出站点表格
+# 列出网站表格（紧凑：编号 / 名称 / 类型 / 域名 / 端口 / 状态）
 list_sites(){
-    local names name n=0 type domain port target status conf
+    local names name n=0 type domain port status conf
     names="$(site_names)"
     if [ -z "$names" ]; then
-        echo "  ${DIM}还没有 web.sh 管理的站点。${RESET}"
+        echo "  ${DIM}还没有网站。${RESET}"
         return 0
     fi
-    echo "  ${BOLD}$(_pad '#' 3) $(_pad '名称' 16) $(_pad '类型' 7) $(_pad '域名' 24) $(_pad '端口' 6) $(_pad '目标 / 目录' 30) 状态${RESET}"
+    echo "  ${BOLD}$(_pad '#' 3) $(_pad '名称' 16) $(_pad '类型' 6) $(_pad '域名' 26) $(_pad '端口' 6) 状态${RESET}"
     for name in $names; do
         n=$((n + 1))
         site_meta_load "$name" || continue
-        type="$S_TYPE"; domain="$S_DOMAIN"; port="$S_PORT"
-        if [ "$type" = "proxy" ]; then target="$S_UPSTREAM"; else target="$S_ROOT"; fi
+        domain="$S_DOMAIN"; port="$S_PORT"
+        if [ "$S_TYPE" = "proxy" ]; then type="反代"; else type="静态"; fi
         conf="${VHOST_DIR}/${SITE_CONF_PREFIX}${name}.conf"
         if [ -f "$conf" ]; then
-            status="${GREEN}启用${RESET}"
+            status="${GREEN}● 启用${RESET}"
         else
-            status="${YELLOW}停用${RESET}"
+            status="${YELLOW}○ 停用${RESET}"
         fi
         printf '  '
         _pad "$n" 3
         printf ' '
         _pad "$name" 16
         printf ' '
-        _pad "$type" 7
+        _pad "$type" 6
         printf ' '
-        _pad "$domain" 24
+        _pad "$domain" 26
         printf ' '
         _pad "$port" 6
-        printf ' '
-        _pad "$target" 30
         printf ' %s\n' "$status"
     done
     return 0
 }
 
-# 列出站点并让用户选一个，结果写进 _PICKED_SITE
+# 列出网站并让用户选一个，结果写进 _PICKED_SITE
 pick_site(){
     local names name i=0 choice k=0
     names="$(site_names)"
     if [ -z "$names" ]; then
-        warn "还没有 web.sh 管理的站点"
+        warn "还没有 web.sh 管理的网站"
         return 1
     fi
     echo
@@ -1081,11 +1089,11 @@ pick_site(){
     done
     echo
     while :; do
-        _menu_read "${1:-选择站点编号： }" || return 1
+        _menu_read "${1:-选择网站编号： }" || return 1
         choice="$_MENU_INPUT"
         case "$choice" in
             q|Q|0) return 1 ;;
-            ''|*[!0-9]*) _bad_choice "输入站点编号"; continue ;;
+            ''|*[!0-9]*) _bad_choice "输入网站编号"; continue ;;
         esac
         if [ "$choice" -ge 1 ] 2>/dev/null && [ "$choice" -le "$i" ] 2>/dev/null; then
             k=0
@@ -1101,27 +1109,31 @@ pick_site(){
     done
 }
 
-# 新建站点：$1 = static | proxy
+# 新建网站：$1 = static | proxy
 create_site(){
     local type="$1" name="" domain="" port="" root="" upstream="" ws="0" spa="0"
+    if ! nginx_available; then
+        warn "nginx 未安装，请先到主菜单 8 安装 nginx"
+        return 1
+    fi
     echo
     if [ "$type" = "static" ]; then
-        echo "  ${BOLD}新建静态站点${RESET}"
+        echo "  ${BOLD}新建静态网站${RESET}"
     else
         echo "  ${BOLD}新建反向代理${RESET}"
     fi
     echo
 
     while :; do
-        _ask "  站点名称（字母数字 . _ -，如 blog）： " || return
+        _ask "  网站名称（中文、字母、数字都可以，如 blog 或 我的博客）： " || return
         name="$(trim "${_ASK_VALUE:-}")"
         [ -n "$name" ] || { warn "名称不能为空"; continue; }
         if ! is_valid_name "$name"; then
-            warn "名称只能用字母、数字、. _ -，且以字母或数字开头（最长 40 字符）"
+            warn "名称只支持中文、字母、数字和 . _ -，不能有空格，最长 40 字"
             continue
         fi
         if [ -f "$SITE_META_DIR/${name}.meta" ]; then
-            warn "站点 ${name} 已存在"
+            warn "网站 ${name} 已存在"
             continue
         fi
         break
@@ -1135,7 +1147,7 @@ create_site(){
     done
 
     while :; do
-        _ask "  监听端口（直接回车 = 80；每个站点可用不同端口）： " || return
+        _ask "  监听端口（直接回车 = 80；每个网站可用不同端口）： " || return
         port="$(trim "${_ASK_VALUE:-}")"
         [ -n "$port" ] || port="80"
         if ! is_valid_port "$port"; then warn "端口必须是 1-65535 的数字"; continue; fi
@@ -1145,7 +1157,7 @@ create_site(){
 
     if [ "$type" = "static" ]; then
         while :; do
-            _ask "  站点目录（直接回车 = /var/www/${name}）： " || return
+            _ask "  网站目录（直接回车 = /var/www/${name}）： " || return
             root="$(trim "${_ASK_VALUE:-}")"
             [ -n "$root" ] || root="/var/www/${name}"
             if is_valid_path "$root"; then break; fi
@@ -1171,12 +1183,12 @@ create_site(){
     fi
 
     echo
-    kv "站点名称" "$name"
+    kv "网站名称" "$name"
     kv "类型" "$type"
     kv "域名" "$domain"
     kv "监听端口" "$port"
     if [ "$type" = "static" ]; then
-        kv "站点目录" "$root"
+        kv "网站目录" "$root"
         kv "SPA 回退" "$([ "$spa" = "1" ] && echo 开启 || echo 关闭)"
     else
         kv "后端地址" "$upstream"
@@ -1192,7 +1204,7 @@ create_site(){
     mkdir -p "$SITE_META_DIR" 2>/dev/null || { warn "无法创建 ${SITE_META_DIR}"; return 1; }
     if [ "$type" = "static" ]; then
         if ! mkdir -p "$root" 2>/dev/null; then
-            warn "无法创建站点目录：$root"
+            warn "无法创建网站目录：$root"
             return 1
         fi
         if [ ! -f "$root/index.html" ]; then
@@ -1201,22 +1213,22 @@ create_site(){
     fi
 
     site_meta_write "$name" "$type" "$domain" "$port" "$root" "$upstream" "$ws" "$spa" || {
-        warn "写站点记录失败"
+        warn "写网站记录失败"
         return 1
     }
     if ! write_site_conf "$name"; then
         rm -f "$SITE_META_DIR/${name}.meta" 2>/dev/null || true
-        warn "生成站点配置失败"
+        warn "生成网站配置失败"
         return 1
     fi
     if ! nginx_reload; then
-        warn "nginx 加载失败，已回滚站点 ${name}"
+        warn "nginx 加载失败，已回滚网站 ${name}"
         rm -f "$(site_conf_file "$name")" 2>/dev/null || true
         rm -f "$SITE_META_DIR/${name}.meta" 2>/dev/null || true
         nginx_reload >/dev/null 2>&1 || true
         return 1
     fi
-    ok "站点 ${name} 已创建并生效"
+    ok "网站 ${name} 已创建并生效"
     info "配置：$(site_conf_file "$name")"
 }
 
@@ -1227,7 +1239,7 @@ edit_site(){
     cur_conf="${VHOST_DIR}/${SITE_CONF_PREFIX}${name}.conf"
     [ -f "$SITE_DISABLED_DIR/${SITE_CONF_PREFIX}${name}.conf" ] && disabled=1
     echo
-    echo "  ${BOLD}编辑站点：${name}${RESET}"
+    echo "  ${BOLD}编辑网站：${name}${RESET}"
     echo "  ${DIM}直接回车 = 保持当前值${RESET}"
 
     _ask "  域名（当前：${S_DOMAIN}）： " || return
@@ -1247,7 +1259,7 @@ edit_site(){
 
     new_root="$S_ROOT"; new_upstream="$S_UPSTREAM"; new_ws="$S_WS"; new_spa="${S_SPA:-0}"
     if [ "$S_TYPE" = "static" ]; then
-        _ask "  站点目录（当前：${S_ROOT}）： " || return
+        _ask "  网站目录（当前：${S_ROOT}）： " || return
         new_root="$(trim "${_ASK_VALUE:-}")"
         [ -n "$new_root" ] || new_root="$S_ROOT"
         is_valid_path "$new_root" || { warn "目录无效"; return 1; }
@@ -1280,7 +1292,7 @@ edit_site(){
     [ -f "$cur_conf" ] && cp -f "$cur_conf" "$bak_conf" 2>/dev/null || true
 
     if ! site_meta_write "$name" "$S_TYPE" "$new_domain" "$new_port" "$new_root" "$new_upstream" "$new_ws" "$new_spa"; then
-        warn "写站点记录失败"
+        warn "写网站记录失败"
         rm -f "$bak_meta" "$bak_conf" 2>/dev/null || true
         return 1
     fi
@@ -1289,7 +1301,7 @@ edit_site(){
         mkdir -p "$SITE_DISABLED_DIR" 2>/dev/null || true
         if site_render_conf "$name" > "$SITE_DISABLED_DIR/${SITE_CONF_PREFIX}${name}.conf"; then
             rm -f "$bak_meta" "$bak_conf" 2>/dev/null || true
-            ok "站点 ${name} 已更新（当前为停用状态，启用后生效）"
+            ok "网站 ${name} 已更新（当前为停用状态，启用后生效）"
             return 0
         fi
         warn "生成配置失败，已恢复原记录"
@@ -1309,7 +1321,7 @@ edit_site(){
         return 1
     fi
     rm -f "$bak_meta" "$bak_conf" 2>/dev/null || true
-    ok "站点 ${name} 已更新"
+    ok "网站 ${name} 已更新"
 }
 
 toggle_site(){
@@ -1320,7 +1332,7 @@ toggle_site(){
     if [ -f "$conf" ]; then
         mv -f "$conf" "$dis" 2>/dev/null || { warn "停用失败：无法移动配置"; return 1; }
         if nginx_reload; then
-            ok "站点 ${name} 已停用"
+            ok "网站 ${name} 已停用"
         else
             warn "重载失败，已恢复启用"
             mv -f "$dis" "$conf" 2>/dev/null || true
@@ -1336,7 +1348,7 @@ toggle_site(){
         fi
         conf="$(site_conf_file "$name")"
         if nginx_reload; then
-            ok "站点 ${name} 已启用"
+            ok "网站 ${name} 已启用"
         else
             warn "重载失败，已恢复停用"
             mv -f "$conf" "$dis" 2>/dev/null || true
@@ -1344,7 +1356,7 @@ toggle_site(){
             return 1
         fi
     else
-        warn "站点 ${name} 的配置文件不存在（可编辑站点重新生成）"
+        warn "网站 ${name} 的配置文件不存在（可编辑网站重新生成）"
         return 1
     fi
 }
@@ -1355,17 +1367,17 @@ delete_site(){
     conf="$(site_conf_file "$name")"
     dis="$SITE_DISABLED_DIR/${SITE_CONF_PREFIX}${name}.conf"
     echo
-    kv "站点名称" "$name"
+    kv "网站名称" "$name"
     kv "类型" "$S_TYPE"
     kv "域名" "$S_DOMAIN"
     kv "监听端口" "$S_PORT"
     if [ "$S_TYPE" = "static" ]; then
-        kv "站点目录" "$S_ROOT"
+        kv "网站目录" "$S_ROOT"
     else
         kv "后端地址" "$S_UPSTREAM"
     fi
     echo
-    _ask "确认删除站点 ${name}？输入 y 确认，其它取消： " || { info "已取消"; return; }
+    _ask "确认删除网站 ${name}？输入 y 确认，其它取消： " || { info "已取消"; return; }
     case "$(trim "${_ASK_VALUE:-}")" in
         y|Y) ;;
         *) info "已取消"; return ;;
@@ -1373,9 +1385,9 @@ delete_site(){
     rm -f "$conf" "$dis" 2>/dev/null || true
     rm -f "$SITE_META_DIR/${name}.meta" 2>/dev/null || true
     nginx_reload >/dev/null 2>&1 || true
-    ok "站点 ${name} 已删除"
+    ok "网站 ${name} 已删除"
     if [ "$S_TYPE" = "static" ] && [ -d "$S_ROOT" ]; then
-        _ask "同时删除站点目录 ${S_ROOT}？输入 y 确认，其它保留： " || return 0
+        _ask "同时删除网站目录 ${S_ROOT}？输入 y 确认，其它保留： " || return 0
         case "$(trim "${_ASK_VALUE:-}")" in
             y|Y)
                 case "$S_ROOT" in
@@ -1449,19 +1461,25 @@ _detect_archive(){
 
 deploy_remote(){
     need_root
-    local sname="" dest="" url="" tmp="" arc="" unpack="" entries="" top="" clean="0"
+    local sname="${1:-}" dest="" url="" tmp="" arc="" unpack="" entries="" top="" clean="0"
     local nfiles="" nsize="" has_index=0 rc=0 _it=""
+    if ! nginx_available; then
+        warn "nginx 未安装，请先到主菜单 8 安装 nginx"
+        return 1
+    fi
     echo
-    pick_site "选择要部署到的静态站点编号： " || return 0
-    sname="$_PICKED_SITE"
-    site_meta_load "$sname" || { warn "读取站点记录失败"; return 1; }
+    if [ -z "$sname" ]; then
+        pick_site "选择要部署到的静态网站编号： " || return 0
+        sname="$_PICKED_SITE"
+    fi
+    site_meta_load "$sname" || { warn "读取网站记录失败"; return 1; }
     if [ "$S_TYPE" != "static" ]; then
-        warn "站点 ${sname} 不是静态站点（类型：${S_TYPE}），只能部署到静态站点"
+        warn "网站 ${sname} 不是静态网站（类型：${S_TYPE}），只能部署到静态网站"
         return 0
     fi
     dest="$S_ROOT"
     if [ -z "$dest" ]; then
-        warn "站点 ${sname} 没有记录站点目录"
+        warn "网站 ${sname} 没有记录网站目录"
         return 1
     fi
     case "$dest" in
@@ -1470,9 +1488,9 @@ deploy_remote(){
             return 1 ;;
     esac
     echo
-    kv "目标站点" "$sname"
+    kv "目标网站" "$sname"
     kv "域名" "$S_DOMAIN"
-    kv "站点目录" "$dest"
+    kv "网站目录" "$dest"
     echo
     # 1) 输入 URL
     while :; do
@@ -1585,7 +1603,7 @@ deploy_remote(){
     fi
     kv "文件数量" "$nfiles"
     # 8) 清空还是合并
-    _ask "  是否清空现有站点目录 ${dest} 后再部署？输入 y 清空，其它合并覆盖： " || { rm -rf -- "$tmp" 2>/dev/null || true; return 0; }
+    _ask "  是否清空现有网站目录 ${dest} 后再部署？输入 y 清空，其它合并覆盖： " || { rm -rf -- "$tmp" 2>/dev/null || true; return 0; }
     case "$(trim "${_ASK_VALUE:-}")" in
         y|Y) clean="1" ;;
         *)   clean="0" ;;
@@ -1599,13 +1617,13 @@ deploy_remote(){
                     rm -rf -- "$_it" 2>/dev/null || true
                 done ;;
             *)
-                warn "非标准站点目录，为安全只做合并覆盖（不清空）" ;;
+                warn "非标准网站目录，为安全只做合并覆盖（不清空）" ;;
         esac
     fi
     # 9) 部署
-    mkdir -p "$dest" 2>/dev/null || { warn "无法创建站点目录：$dest"; rm -rf -- "$tmp" 2>/dev/null || true; return 1; }
+    mkdir -p "$dest" 2>/dev/null || { warn "无法创建网站目录：$dest"; rm -rf -- "$tmp" 2>/dev/null || true; return 1; }
     if ! cp -a "$unpack"/. "$dest"/ 2>/dev/null; then
-        warn "复制文件到站点目录失败：$dest"
+        warn "复制文件到网站目录失败：$dest"
         rm -rf -- "$tmp" 2>/dev/null || true
         return 1
     fi
@@ -1620,7 +1638,7 @@ deploy_remote(){
     if [ "$has_index" = "0" ]; then
         warn "目录下没有 index.html，访问可能 403/404；请确认压缩包内页面结构"
     fi
-    info "站点地址：http://${S_DOMAIN}:${S_PORT}  （静态文件立即生效，无需重载 nginx）"
+    info "网站地址：http://${S_DOMAIN}:${S_PORT}  （静态文件立即生效，无需重载 nginx）"
     return 0
 }
 
@@ -1666,9 +1684,9 @@ show_overview(){
         else
             kv "运行状态" "$(status_dot 0) ${RED}未运行${RESET}"
         fi
-        kv "站点目录" "${VHOST_DIR:-未探测到}"
+        kv "网站目录" "${VHOST_DIR:-未探测到}"
         _site_counts
-        kv "web.sh 站点" "${SITE_TOTAL} 个  ${DIM}(启用 ${SITE_ENABLED} / 停用 ${SITE_DISABLED})${RESET}"
+        kv "web.sh 网站" "${SITE_TOTAL} 个  ${DIM}(启用 ${SITE_ENABLED} / 停用 ${SITE_DISABLED})${RESET}"
         kv "监听端口" "$(_listening_ports)"
         local _tout
         if _tout="$("$NGINX_BIN" -t 2>&1)"; then
@@ -1709,8 +1727,8 @@ install_menu(){
             kv "nginx" "${YELLOW}未安装${RESET}"
         fi
         hr
-        mi 1 "安装 nginx" "按当前发行版自动装包"
-        mi 2 "卸载 nginx" "移除软件包与站点记录" "$RED"
+        mi 1 "安装 nginx" "按当前系统自动安装"
+        mi 2 "卸载 nginx" "删除 nginx 和所有网站配置" "$RED"
         mi_back
         _menu_read "请选择： " || return
         case "$_MENU_INPUT" in
@@ -1738,8 +1756,8 @@ install_menu(){
                     continue
                 fi
                 echo
-                warn "卸载 nginx 会移除整个 nginx（含你自己在 /etc/nginx 下配置的其它站点）"
-                info "同时会删除 web.sh 管理的全部站点配置与记录（${WEB_ETC}）；站点文件目录会保留"
+                warn "卸载 nginx 会移除整个 nginx（含你自己在 /etc/nginx 下配置的其它网站）"
+                info "同时会删除 web.sh 管理的全部网站配置与记录（${WEB_ETC}）；网站文件目录会保留"
                 echo
                 _ask "输入 DELETE 确认卸载，其它取消： " || { info "已取消"; pause; continue; }
                 if [ "$(trim "${_ASK_VALUE:-}")" != "DELETE" ]; then
@@ -1783,7 +1801,7 @@ service_menu(){
         panel "服务管理"
         if ! nginx_available; then
             warn "nginx 未安装"
-            info "请先到主菜单 1 安装 nginx"
+            info "请先到主菜单 8 安装 / 卸载 nginx"
             pause
             return
         fi
@@ -1800,12 +1818,11 @@ service_menu(){
         fi
         kv "服务管理" "$(_init_label)"
         kv "nginx 版本" "$(nginx_version)"
+        echo
         hr
-        mi 1 "启动" "启动并设为开机自启"
-        mi 2 "停止" "停止当前 nginx 进程"
-        mi 3 "重启" "完全重启"
-        mi 4 "重载" "不中断连接，重新加载配置"
-        mi 5 "校验配置" "nginx -t 查看完整输出"
+        mi2 1 "启动 nginx" 2 "停止 nginx"
+        mi2 3 "重启 nginx" 4 "重载配置"
+        mi2 5 "检查配置"
         mi_back
         _menu_read "请选择： " || return
         case "$_MENU_INPUT" in
@@ -1824,42 +1841,48 @@ site_menu(){
     need_root
     while :; do
         _clear
-        panel "站点管理"
+        panel "网站管理"
         if ! nginx_available; then
             warn "nginx 未安装"
-            info "请先到主菜单 1 安装 nginx"
+            info "请先到主菜单 8 安装 / 卸载 nginx"
+            pause
+            return
+        fi
+        _site_counts
+        if [ "$SITE_TOTAL" = "0" ]; then
+            echo "  ${DIM}还没有网站。回到主菜单选 2 新建静态网站，或选 3 新建反向代理。${RESET}"
+            echo
             pause
             return
         fi
         list_sites
         echo
-        mi 1 "新建静态站点" "托管静态文件"
-        mi 2 "新建反向代理" "转发到后端端口"
-        mi 3 "远程部署" "下载压缩包并解压到站点"
-        mi 4 "管理站点" "编辑 · 启停 · 配置 · 删除"
+        hr
+        echo "  输入网站编号进入管理（编辑 / 启停 / 端口 / 配置 / 删除）"
         mi_back
-        _menu_read "请选择： " || return
+        echo
+        _menu_read "请输入网站编号： " || return
         case "$_MENU_INPUT" in
-            1) create_site static; pause ;;
-            2) create_site proxy; pause ;;
-            3) deploy_remote; pause ;;
-            4) site_manage ;;
-            q|Q|0) return ;;
-            *) _bad_choice "输入 0-4" ;;
+            0|q|Q) return ;;
+            ''|*[!0-9]*) _bad_choice "请输入网站编号（1-${SITE_TOTAL}）" ;;
+            *)
+                if _site_at "$_MENU_INPUT"; then
+                    site_manage "$_PICKED_SITE"
+                else
+                    _bad_choice "请输入 1-${SITE_TOTAL} 之间的编号"
+                fi ;;
         esac
     done
 }
 
-# 单站点操作：编辑 / 启停 / 查看配置 / 删除
 site_manage(){
-    local name=""
-    pick_site "选择要管理的站点编号： " || return 0
-    name="$_PICKED_SITE"
+    local name="${1:-}"
+    [ -n "$name" ] || return 0
     while :; do
         _clear
-        site_meta_load "$name" || { warn "站点记录不存在"; return 1; }
-        panel "站点 · ${name}"
-        kv "类型" "$S_TYPE"
+        site_meta_load "$name" || { warn "网站记录不存在：${name}"; return 1; }
+        panel "网站 · ${name}"
+        if [ "$S_TYPE" = "static" ]; then kv "类型" "静态网站"; else kv "类型" "反向代理"; fi
         kv "域名" "$S_DOMAIN"
         kv "端口" "$S_PORT"
         if [ "$S_TYPE" = "static" ]; then
@@ -1870,27 +1893,28 @@ site_manage(){
             kv "WebSocket" "$([ "$S_WS" = "1" ] && echo 开启 || echo 关闭)"
         fi
         if [ -f "$VHOST_DIR/${SITE_CONF_PREFIX}${name}.conf" ]; then
-            kv "状态" "${GREEN}启用${RESET}"
+            kv "状态" "${GREEN}● 启用${RESET}"
         else
-            kv "状态" "${YELLOW}停用${RESET}"
+            kv "状态" "${YELLOW}○ 停用${RESET}"
         fi
+        echo
         hr
-        mi 1 "编辑站点" "域名 · 端口 · 目录 / 后端"
-        mi 2 "启用 / 停用" "停用保留记录与配置"
-        mi 3 "查看配置" "生成的 nginx conf"
-        mi 4 "删除站点" "移除配置与记录" "$RED"
+        mi2 1 "编辑网站" 2 "启用 / 停用"
+        mi2 3 "改端口" 4 "查看配置"
+        mi 5 "删除网站" "删除网站配置和记录" "$RED"
         mi_back
         _menu_read "请选择： " || return 0
         case "$_MENU_INPUT" in
             1) edit_site "$name"; pause ;;
             2) toggle_site "$name"; pause ;;
-            3)
+            3) change_site_port "$name"; pause ;;
+            4)
                 _clear
-                panel "站点配置 · ${name}"
+                panel "网站配置 · ${name}"
                 if [ -f "$VHOST_DIR/${SITE_CONF_PREFIX}${name}.conf" ]; then
                     cat "$VHOST_DIR/${SITE_CONF_PREFIX}${name}.conf"
                 elif [ -f "$SITE_DISABLED_DIR/${SITE_CONF_PREFIX}${name}.conf" ]; then
-                    echo "  ${DIM}（站点已停用，以下为暂存的配置）${RESET}"
+                    echo "  ${DIM}（网站已停用，以下为暂存的配置）${RESET}"
                     echo
                     cat "$SITE_DISABLED_DIR/${SITE_CONF_PREFIX}${name}.conf"
                 else
@@ -1898,12 +1922,12 @@ site_manage(){
                 fi
                 echo
                 pause ;;
-            4)
+            5)
                 delete_site "$name"
                 pause
                 return 0 ;;
-            q|Q|0) return 0 ;;
-            *) _bad_choice "输入 0-4" ;;
+            0|q|Q) return 0 ;;
+            *) _bad_choice "输入 0-5" ;;
         esac
     done
 }
@@ -1973,7 +1997,6 @@ check_update(){
         rm -rf -- "$tmp" 2>/dev/null || true
         return 1
     fi
-    # 定位自身脚本文件：管道运行（curl | bash）时 $0 不是脚本文件
     real="$0"
     case "$real" in
         */*|*.sh) ;;
@@ -1988,15 +2011,23 @@ check_update(){
     real="$(cd "$(dirname "$real")" 2>/dev/null && pwd)/$(basename "$real")"
     base="$(basename "$real")"
     cp -f "$real" "${real}.bak" 2>/dev/null || true
-    if ! cp -f "$tmp/web.sh" "$real" 2>/dev/null; then
+    if ! cp -f "$tmp/web.sh" "${real}.new.$$" 2>/dev/null; then
         warn "写入失败，原脚本未改动（备份在 ${real}.bak）"
+        rm -f "${real}.new.$$" 2>/dev/null
         rm -rf -- "$tmp" 2>/dev/null || true
         return 1
     fi
-    chmod +x "$real" 2>/dev/null || true
+    chmod +x "${real}.new.$$" 2>/dev/null || true
+    if ! mv -f "${real}.new.$$" "$real" 2>/dev/null; then
+        warn "替换脚本失败，原脚本未改动"
+        rm -f "${real}.new.$$" 2>/dev/null
+        rm -rf -- "$tmp" 2>/dev/null || true
+        return 1
+    fi
+    ensure_web_cmd
     rm -rf -- "$tmp" 2>/dev/null || true
     ok "已更新到 $remote（旧版备份在 ${real}.bak）"
-    info "重新运行 bash ${base} 即可使用新版"
+    info "重新运行 ${base} 即可使用新版"
     return 0
 }
 
@@ -2005,7 +2036,7 @@ show_site_ports(){
     local names name n=0 st owner
     names="$(site_names)"
     if [ -z "$names" ]; then
-        echo "  ${DIM}还没有站点${RESET}"
+        echo "  ${DIM}还没有网站${RESET}"
         return 0
     fi
     echo "  ${BOLD}$(_pad '#' 3) $(_pad '名称' 16) $(_pad '端口' 6) $(_pad '监听' 6) $(_pad '占用进程' 22) 域名${RESET}"
@@ -2035,7 +2066,7 @@ show_site_ports(){
     return 0
 }
 
-# 修改指定站点端口：备份 → 写 meta → 重渲染 conf → 校验/重载 → 失败回滚
+# 修改指定网站端口：备份 → 写 meta → 重渲染 conf → 校验/重载 → 失败回滚
 change_site_port(){
     local name="$1" cur_port="" new_port="" bak_meta="" bak_conf="" cur_conf="" disabled=0
     site_meta_load "$name" || return 1
@@ -2043,7 +2074,7 @@ change_site_port(){
     cur_conf="${VHOST_DIR}/${SITE_CONF_PREFIX}${name}.conf"
     [ -f "$SITE_DISABLED_DIR/${SITE_CONF_PREFIX}${name}.conf" ] && disabled=1
     echo
-    kv "站点" "$name"
+    kv "网站" "$name"
     kv "当前端口" "$cur_port"
     kv "域名" "$S_DOMAIN"
     while :; do
@@ -2062,7 +2093,7 @@ change_site_port(){
     [ -f "$cur_conf" ] && cp -f "$cur_conf" "$bak_conf" 2>/dev/null || true
 
     if ! site_meta_write "$name" "$S_TYPE" "$S_DOMAIN" "$new_port" "$S_ROOT" "$S_UPSTREAM" "$S_WS" "${S_SPA:-0}"; then
-        warn "写站点记录失败"
+        warn "写网站记录失败"
         rm -f "$bak_meta" "$bak_conf" 2>/dev/null || true
         return 1
     fi
@@ -2071,7 +2102,7 @@ change_site_port(){
         mkdir -p "$SITE_DISABLED_DIR" 2>/dev/null || true
         if site_render_conf "$name" > "$SITE_DISABLED_DIR/${SITE_CONF_PREFIX}${name}.conf"; then
             rm -f "$bak_meta" "$bak_conf" 2>/dev/null || true
-            ok "站点 ${name} 端口已改为 ${new_port}（当前为停用状态，启用后生效）"
+            ok "网站 ${name} 端口已改为 ${new_port}（当前为停用状态，启用后生效）"
             return 0
         fi
         warn "生成配置失败，已恢复原记录"
@@ -2091,7 +2122,7 @@ change_site_port(){
         return 1
     fi
     rm -f "$bak_meta" "$bak_conf" 2>/dev/null || true
-    ok "站点 ${name} 端口已改为 ${new_port}（记得在防火墙 / 安全组放行该端口）"
+    ok "网站 ${name} 端口已改为 ${new_port}（记得在防火墙 / 安全组放行该端口）"
     return 0
 }
 
@@ -2101,7 +2132,7 @@ check_port_conflicts(){
     echo
     echo "  ${BOLD}端口冲突检查${RESET}"
     if [ -z "$names" ]; then
-        echo "  ${DIM}还没有站点${RESET}"
+        echo "  ${DIM}还没有网站${RESET}"
         return 0
     fi
     for name in $names; do
@@ -2110,7 +2141,7 @@ check_port_conflicts(){
         if [ -n "$c" ]; then
             # 同一对冲突只报一次（按名称取较小者输出）
             if [ "$(printf '%s\n%s\n' "$name" "$c" | sort | head -n1)" = "$name" ]; then
-                warn "站点 ${name} 与 ${c} 端口相同（${S_PORT}）且域名重叠，nginx 只会命中先加载的那个"
+                warn "网站 ${name} 与 ${c} 端口相同（${S_PORT}）且域名重叠，nginx 只会命中先加载的那个"
                 conflicts=$((conflicts + 1))
             fi
         fi
@@ -2121,13 +2152,13 @@ check_port_conflicts(){
             owner="$(_port_owner "$S_PORT" 2>/dev/null || true)"
             case "$owner" in
                 ''|*nginx*) ;;
-                *) warn "站点 ${name} 端口 ${S_PORT} 被其它进程占用：${owner}"
+                *) warn "网站 ${name} 端口 ${S_PORT} 被其它进程占用：${owner}"
                    other=$((other + 1)) ;;
             esac
         fi
     done
     if [ "$conflicts" = "0" ] && [ "$other" = "0" ]; then
-        ok "未发现端口冲突（站点间无同端口域名重叠，端口未被非 nginx 进程占用）"
+        ok "未发现端口冲突（网站间无同端口域名重叠，端口未被非 nginx 进程占用）"
     fi
     return 0
 }
@@ -2139,31 +2170,36 @@ port_menu(){
         panel "端口管理"
         show_site_ports
         echo
-        mi 1 "修改端口" "为站点换一个监听端口"
-        mi 2 "监听端口" "当前系统所有 TCP 监听端口"
-        mi 3 "冲突检查" "同端口域名重叠 / 进程占用"
+        mi2 1 "改网站端口" 2 "检查端口冲突"
+        mi2 3 "查看系统端口"
         mi_back
-        _menu_read "请选择： " || return
+        _menu_read "请输入编号： " || return
         case "$_MENU_INPUT" in
             1)
-                if pick_site "选择要修改端口的站点编号： "; then
+                if pick_site "选择要修改端口的网站编号： "; then
                     change_site_port "$_PICKED_SITE"
                     pause
                 fi ;;
             2)
                 _clear
-                panel "系统监听端口"
-                echo "  $(_listening_ports)"
-                echo
-                pause ;;
-            3)
-                _clear
                 panel "端口冲突检查"
                 check_port_conflicts
                 echo
                 pause ;;
+            3)
+                _clear
+                panel "系统监听端口"
+         check_port_conflicts
+                echo
+                pause ;;
+            3)
+                _clear
+                panel "系统监听端口"
+                echo "  $(_listening_ports)"
+                echo
+                pause ;;
             q|Q|0) return ;;
-            *) _bad_choice "输入 0-3" ;;
+            *) _bad_choice "请输入 0-3 之间的编号" ;;
         esac
     done
 }
@@ -2174,15 +2210,15 @@ status_menu(){
         panel "状态与日志"
         show_overview
         echo
-        mi 1 "错误日志" "最近 40 行"
-        mi 2 "访问日志" "最近 40 行"
+        mi 1 "错误日志" "最近 40 行，网站打不开先看这个"
+        mi 2 "访问日志" "最近 40 行，谁访问过"
         mi_back
-        _menu_read "请选择： " || return
+        _menu_read "请输入编号： " || return
         case "$_MENU_INPUT" in
             1) show_log error_log ;;
             2) show_log access_log ;;
             q|Q|0) return ;;
-            *) _bad_choice "输入 1 或 2" ;;
+            *) _bad_choice "请输入 1 或 2" ;;
         esac
     done
 }
@@ -2191,86 +2227,118 @@ menu(){
     need_root
     while :; do
         _clear
-        local env_tag=""
+        local env_tag="" ip="" pid=""
         [ "$IS_CONTAINER" = "1" ] && env_tag=" · 容器"
-        printf '  %sWeb.sh%s  %s·%s  %s%s%s  %s·%s  %snginx 管理%s%s\n' \
-            "$BOLD" "$RESET" "$DIM" "$RESET" "$CYAN" "$VERSION" "$RESET" "$DIM" "$RESET" "$DIM" "$RESET" "$env_tag"
-        echo
+        panel "nginx 管理面板"
+        kv "系统" "${OS}${VER:+ ${VER}}${env_tag} · $(_init_label)"
         if nginx_available; then
+            pid="$(nginx_pid)"
             if nginx_running; then
-                kv "nginx" "$(status_dot 1) ${GREEN}运行中${RESET}  ${DIM}$(nginx_version)${RESET}"
+                kv "nginx" "$(status_dot 1) ${GREEN}运行中${RESET}  ${DIM}$(nginx_version)${pid:+ · PID $pid}${RESET}"
             else
                 kv "nginx" "$(status_dot 0) ${RED}未运行${RESET}  ${DIM}$(nginx_version)${RESET}"
             fi
             _site_counts
-            kv "站点" "${SITE_TOTAL} 个  ${DIM}(启用 ${SITE_ENABLED} / 停用 ${SITE_DISABLED})${RESET}  ${DIM}· ${VHOST_DIR}${RESET}"
+            kv "网站" "${SITE_TOTAL} 个  ${DIM}(启用 ${SITE_ENABLED} · 停用 ${SITE_DISABLED})${RESET}"
+            kv "监听" "$(_listening_ports)"
         else
-            kv "nginx" "${YELLOW}未安装${RESET}  ${DIM}选 1 安装${RESET}"
+            kv "nginx" "${YELLOW}未安装${RESET}  ${DIM}选 8 安装${RESET}"
         fi
+        ip="$(_local_ip)"
+        [ -n "$ip" ] && kv "地址" "$ip"
         echo
         hr
         echo
-        mi 1 "安装 / 卸载" "管理 nginx 软件包"
-        mi 2 "服务管理" "启动 · 停止 · 重启 · 重载"
-        mi 3 "站点管理" "新建 · 部署 · 管理"
-        mi 4 "端口管理" "查看 · 修改 · 冲突检查"
-        mi 5 "状态与日志" "运行状态 · 日志"
-        mi 6 "检测更新" "从 GitHub 检查新版本"
+        section "网站"
+        mi2 1 "网站管理" 2 "新建静态网站"
+        mi2 3 "新建反向代理" 4 "远程部署"
+        echo
+        section "系统"
+        mi2 5 "nginx 服务" 6 "端口管理"
+        mi2 7 "状态和日志" 8 "安装 / 卸载"
+        mi2 9 "检测更新"
         echo
         mi 0 "退出"
         echo
-        echo "  ${DIM}快捷${RESET}  ${BOLD}r${RESET} ${DIM}重载${RESET}  ${DIM}·${RESET}  ${BOLD}t${RESET} ${DIM}校验${RESET}  ${DIM}·${RESET}  ${BOLD}q${RESET} ${DIM}退出${RESET}"
-        echo
-        _menu_read "请选择： " || exit 0
+        _menu_read "请输入编号： " || exit 0
         case "$_MENU_INPUT" in
-            1) install_menu ;;
-            2) service_menu ;;
-            3) site_menu ;;
-            4) port_menu ;;
-            5) status_menu ;;
-            6) check_update; pause ;;
-            r|R) _clear; nginx_reload && ok "nginx 已重载" || true; pause ;;
-            t|T) _clear; nginx_test; pause ;;
+            1) site_menu ;;
+            2) create_site static; pause ;;
+            3) create_site proxy; pause ;;
+            4) deploy_remote; pause ;;
+            5) service_menu ;;
+            6) port_menu ;;
+            7) status_menu ;;
+            8) install_menu ;;
+            9) check_update; pause ;;
             q|Q|0) exit 0 ;;
-            *) _bad_choice "输入 0-6，或 r/t/q" ;;
+            *) _bad_choice "请输入 0-9 之间的编号" ;;
         esac
     done
 }
 
 usage(){
     cat <<EOF
-web.sh $VERSION — 独立 nginx 管理脚本（安装 / 启停 / 站点 / 反向代理）
+web.sh $VERSION — 独立 nginx 管理脚本（安装 / 启停 / 网站 / 反向代理）
 
 用法：
   bash web.sh              打开管理菜单（推荐 root）
+  web                      快捷方式：直接打开管理菜单（首次运行后自动装好）
   bash web.sh status       查看运行状态
-  bash web.sh list         列出 web.sh 管理的站点
+  bash web.sh list         列出 web.sh 管理的网站
   bash web.sh start        启动 nginx（需 root）
   bash web.sh stop         停止 nginx（需 root）
   bash web.sh restart      重启 nginx（需 root）
   bash web.sh test         校验 nginx 配置
   bash web.sh reload       重载 nginx（需 root）
-  bash web.sh check-update 检测更新（需先配置 UPDATE_URL）
+  bash web.sh check-update 检测更新（从 GitHub 仓库拉取）
   bash web.sh version      查看版本
   bash web.sh help         显示帮助
 
 说明：
-  · 站点记录存放在 ${SITE_META_DIR}，生成的配置写入 nginx 的 http include 目录
-    （文件名 web-<name>.conf），不会改动你手写的其它站点。
-  · 静态站点默认目录 /var/www/<name>；新建/编辑静态站点时可开启 SPA 回退
+  · 网站记录存放在 ${SITE_META_DIR}，生成的配置写入 nginx 的 http include 目录
+    （文件名 web-<name>.conf），不会改动你手写的其它网站。
+  · 静态网站默认目录 /var/www/<name>；新建/编辑静态网站时可开启 SPA 回退
     （try_files $uri $uri/ /index.html），适合 Vue / React 等前端打包产物。
-  · 站点管理 → 3 远程部署：输入压缩包 URL（zip / tar.gz / tar.xz / tar.bz2 / tar），
-    下载解压后自动剥离单层目录，部署到所选静态站点目录（可选清空或合并覆盖）。
-  · 每个站点可监听不同端口（listen <port>，默认 80）；创建/编辑/改端口时自动检查
-    站点间同端口域名重叠、端口被非 nginx 进程占用（占用时询问是否继续）。
-    主菜单 4「端口管理」可查看站点端口占用、修改站点端口、一键冲突检查。
+  · 主菜单 4「远程部署」：输入压缩包 URL（zip / tar.gz / tar.xz / tar.bz2 / tar），
+    下载解压后自动剥离单层目录，部署到所选静态网站目录（可选清空或合并覆盖）。
+  · 每个网站可监听不同端口（listen <port>，默认 80）；创建/编辑/改端口时自动检查
+    网站间同端口域名重叠、端口被非 nginx 进程占用（占用时询问是否继续）。
+    主菜单 6「端口管理」可查看网站端口占用、修改网站端口、一键冲突检查。
   · 反向代理支持 WebSocket。
   · 适配 LXC 容器：无 systemd 时自动改用 /etc/init.d/nginx 或直接进程方式，
     无 init 环境下容器重启后需重新启动 nginx。
-  · 卸载 nginx 会移除整个 nginx 软件包（含你自己配置的其它站点），需输入 DELETE 确认。
-  · 检测更新：主菜单 6 或 bash web.sh check-update；需把脚本里的 UPDATE_URL 改成你的
-    GitHub raw 地址（如 https://raw.githubusercontent.com/USER/REPO/main/web.sh）。
+  · 卸载 nginx 会移除整个 nginx 软件包（含你自己配置的其它网站），需输入 DELETE 确认。
+  · 检测更新：主菜单 9 或 web check-update，从
+    https://raw.githubusercontent.com/Eoyz369/WebinLXC/main/web.sh 拉取新版。
 EOF
+}
+
+ensure_web_cmd(){
+    local self="" target="${WEB_BIN:-/usr/local/bin/web}" dir
+    self="${BASH_SOURCE[0]:-$0}"
+    case "$self" in
+        */*) ;;
+        *) self="$(command -v -- "$self" 2>/dev/null || true)" ;;
+    esac
+    [ -f "$self" ] || return 0
+    dir="$(cd "$(dirname "$self")" 2>/dev/null && pwd)" || return 0
+    self="${dir}/$(basename "$self")"
+    [ "$self" = "$target" ] && return 0
+    if [ -L "$target" ] && [ "$(readlink "$target" 2>/dev/null)" = "$self" ]; then
+        return 0
+    fi
+    if [ -e "$target" ] && ! grep -q "web.sh" "$target" 2>/dev/null; then
+        return 0
+    fi
+    mkdir -p "$(dirname "$target")" 2>/dev/null || return 0
+    if ln -sf "$self" "$target" 2>/dev/null; then
+        chmod +x "$target" 2>/dev/null || true
+    else
+        cp -f "$self" "${target}.new.$$" 2>/dev/null || return 0
+        chmod +x "${target}.new.$$" 2>/dev/null || true
+        mv -f "${target}.new.$$" "$target" 2>/dev/null || { rm -f "${target}.new.$$" 2>/dev/null; return 0; }
+    fi
 }
 
 main(){
@@ -2278,7 +2346,7 @@ main(){
     detect_nginx_dir
     refresh_nginx_bin
     case "${1:-}" in
-        "") menu ;;
+        "") ensure_web_cmd; menu ;;
         help|-h|--help) usage ;;
         version|-V|--version) printf 'web.sh %s\n' "$VERSION" ;;
         status) show_overview ;;
@@ -2289,11 +2357,4 @@ main(){
         test) nginx_test ;;
         reload) need_root; nginx_reload && ok "nginx 已重载" || exit 1 ;;
         check-update|update) check_update ;;
-        *) usage; exit 1 ;;
-    esac
-}
-
-# 允许测试时 source（WEB_LIB=1）而不自动执行主流程
-if [ "${WEB_LIB:-0}" != "1" ]; then
-    main "$@"
-fi
+   
