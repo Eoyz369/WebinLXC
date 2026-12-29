@@ -1,5 +1,5 @@
 #!/bin/sh
-# web.sh V0.14 - nginx 管理脚本（安装 / 启停 / 网站 / 反向代理 / 部署 / 端口）
+# web.sh V0.15 - nginx 管理脚本（安装 / 启停 / 网站 / 反向代理 / 部署 / 端口）
 
 if [ -z "${BASH_VERSION:-}" ]; then
     _web_bash=""
@@ -61,7 +61,7 @@ if [ -n "${BASH_VERSION:-}" ]; then
 fi
 export LANG=C.UTF-8 LC_ALL=C.UTF-8
 
-VERSION="V0.14"
+VERSION="V0.15"
 
 # ---------- 更新地址 ----------
 UPDATE_URL="https://raw.githubusercontent.com/Eoyz369/WebinLXC/main/web.sh"
@@ -70,6 +70,7 @@ UPDATE_URL="https://raw.githubusercontent.com/Eoyz369/WebinLXC/main/web.sh"
 WEB_ETC="/etc/web.sh"                          # web.sh 自己的数据目录
 SITE_META_DIR="${WEB_ETC}/sites"               # 网站记录（<name>.meta）
 SITE_DISABLED_DIR="${WEB_ETC}/disabled"        # 停用网站的 conf 暂存
+BACKUP_DIR="${WEB_ETC}/backups"                # 网站备份
 NGINX_MAIN_CONF="/etc/nginx/nginx.conf"
 NGINX_INSTALL_LOG="/tmp/web-sh-nginx-install.log"
 NGINX_UNINSTALL_LOG="/tmp/web-sh-nginx-uninstall.log"
@@ -84,6 +85,8 @@ VHOST_DIR=""
 S_NAME=""; S_TYPE=""; S_DOMAIN=""; S_PORT=""; S_ROOT=""; S_UPSTREAM=""; S_WS="0"; S_SPA="0"; S_CREATED=""
 SITE_TOTAL=0; SITE_ENABLED=0; SITE_DISABLED=0
 _MENU_INPUT=""; _ASK_VALUE=""; _PICKED_SITE=""; _DW=0
+_BK_LIST=()
+_DL_PORT=""; _DL_FILE=""
 
 RED=$'\033[31m'; GREEN=$'\033[32m'; YELLOW=$'\033[33m'
 CYAN=$'\033[36m'; BLUE=$'\033[34m'; BOLD=$'\033[1m'; RESET=$'\033[0m'
@@ -1844,6 +1847,233 @@ deploy_remote(){
     return 0
 }
 
+# ---------- 网站备份 ----------
+list_backups(){
+    local name="$1" off="${2:-0}" f i=0 sz
+    _BK_LIST=()
+    [ -d "$BACKUP_DIR/$name" ] || return 0
+    for f in "$BACKUP_DIR/$name"/*.tar.gz; do
+        [ -f "$f" ] || continue
+        _BK_LIST+=("$f")
+        i=$((i + 1))
+        sz="$(du -h "$f" 2>/dev/null | awk '{print $1}')"
+        printf '  %s%s)%s  %s%-34s%s %s%s%s\n' "$DIM" "$((i + off))" "$RESET" "$BOLD" "${f##*/}" "$RESET" "$DIM" "${sz:-?}" "$RESET"
+    done
+}
+
+do_backup(){
+    local name="$1" dir tmp out files fname
+    site_meta_load "$name" || { warn "网站记录不存在"; return 1; }
+    if [ "$S_TYPE" != "static" ]; then
+        warn "只有静态网站可以备份"
+        return 1
+    fi
+    if [ ! -d "$S_ROOT" ]; then
+        warn "网站目录不存在：$S_ROOT"
+        return 1
+    fi
+    dir="$BACKUP_DIR/$name"
+    mkdir -p "$dir" 2>/dev/null || { warn "无法创建备份目录：$dir"; return 1; }
+    tmp="$(mktemp -d 2>/dev/null || mktemp -d -t webbackup)" || { warn "无法创建临时目录"; return 1; }
+    if ! cp -a "$S_ROOT" "$tmp/site" 2>/dev/null; then
+        warn "复制网站文件失败"
+        rm -rf -- "$tmp" 2>/dev/null || true
+        return 1
+    fi
+    files=(site)
+    [ -f "$SITE_META_DIR/${name}.meta" ] && { cp "$SITE_META_DIR/${name}.meta" "$tmp/web.meta" 2>/dev/null && files+=(web.meta); }
+    if [ -f "$(site_conf_file "$name")" ]; then
+        cp "$(site_conf_file "$name")" "$tmp/web.conf" 2>/dev/null && files+=(web.conf)
+    fi
+    fname="$(date '+%Y%m%d-%H%M%S').tar.gz"
+    out="$dir/$fname"
+    if ! tar -czf "$out" -C "$tmp" "${files[@]}" 2>/dev/null; then
+        warn "打包失败"
+        rm -f "$out" 2>/dev/null || true
+        rm -rf -- "$tmp" 2>/dev/null || true
+        return 1
+    fi
+    rm -rf -- "$tmp" 2>/dev/null || true
+    if [ ! -s "$out" ]; then
+        warn "打包失败"
+        rm -f "$out" 2>/dev/null || true
+        return 1
+    fi
+    ok "已备份：$out  ${DIM}($(du -h "$out" 2>/dev/null | awk '{print $1}'))${RESET}"
+    return 0
+}
+
+restore_backup(){
+    local name="$1" file="$2" root tmp old
+    site_meta_load "$name" || { warn "网站记录不存在"; return 1; }
+    if [ "$S_TYPE" != "static" ]; then
+        warn "只有静态网站可以恢复备份"
+        return 1
+    fi
+    [ -f "$file" ] || { warn "备份文件不存在"; return 1; }
+    root="$S_ROOT"
+    tmp="$(mktemp -d 2>/dev/null || mktemp -d -t webbackup)" || { warn "无法创建临时目录"; return 1; }
+    if ! tar -xzf "$file" -C "$tmp" 2>/dev/null || [ ! -d "$tmp/site" ]; then
+        warn "解压备份失败或备份内容不完整"
+        rm -rf -- "$tmp" 2>/dev/null || true
+        return 1
+    fi
+    old="${root}.old.$$"
+    mkdir -p "$(dirname "$root")" 2>/dev/null || true
+    if [ -d "$root" ]; then
+        mv "$root" "$old" 2>/dev/null || { warn "无法移走当前目录：$root"; rm -rf -- "$tmp" 2>/dev/null || true; return 1; }
+    fi
+    if ! mv "$tmp/site" "$root" 2>/dev/null; then
+        warn "恢复失败，已还原为恢复前的目录"
+        [ -d "$old" ] && mv "$old" "$root" 2>/dev/null || true
+        rm -rf -- "$tmp" 2>/dev/null || true
+        return 1
+    fi
+    rm -rf -- "$old" 2>/dev/null || true
+    rm -rf -- "$tmp" 2>/dev/null || true
+    ok "已恢复网站文件到 ${root}"
+    return 0
+}
+
+download_backup(){
+    local file="$1" dir base ip srv=""
+    [ -f "$file" ] || { warn "备份文件不存在"; return 1; }
+    dir="$(dirname "$file")"
+    base="$(basename "$file")"
+    _DL_PORT="$(_random_port "" "")"
+    _DL_FILE="$base"
+    [ -n "$_DL_PORT" ] || { warn "没有可用端口"; return 1; }
+    if command -v python3 >/dev/null 2>&1; then
+        ( cd "$dir" && exec python3 -m http.server "$_DL_PORT" --bind 0.0.0.0 ) >/dev/null 2>&1 &
+        srv=$!
+    elif command -v python >/dev/null 2>&1 && python -c 'import http.server' >/dev/null 2>&1; then
+        ( cd "$dir" && exec python -m http.server "$_DL_PORT" --bind 0.0.0.0 ) >/dev/null 2>&1 &
+        srv=$!
+    elif command -v busybox >/dev/null 2>&1; then
+        busybox httpd -f -p "$_DL_PORT" -h "$dir" >/dev/null 2>&1 &
+        srv=$!
+    else
+        warn "缺少 python3 / busybox，无法开启下载服务"
+        info "备份文件：$file"
+        info "可手动下载：scp root@<服务器IP>:${file} ."
+        return 1
+    fi
+    sleep 0.6
+    if ! _port_listening "$_DL_PORT"; then
+        kill "$srv" 2>/dev/null || true
+        warn "下载服务启动失败"
+        return 1
+    fi
+    ip="$(_local_ip)"
+    [ -n "$ip" ] || ip="127.0.0.1"
+    _clear
+    panel "下载备份"
+    kv "文件" "$base"
+    kv "大小" "$(du -h "$file" 2>/dev/null | awk '{print $1}')"
+    kv "地址" "${BOLD}http://${ip}:${_DL_PORT}/${base}${RESET}"
+    echo
+    echo "  ${DIM}浏览器打开上面的地址下载；打不开就把 IP 换成服务器公网 IP${RESET}"
+    echo
+    _ask "下载完成后按回车停止服务： " || true
+    kill "$srv" 2>/dev/null || true
+    wait "$srv" 2>/dev/null || true
+    ok "下载服务已停止"
+    return 0
+}
+
+backup_action(){
+    local name="$1" file="$2"
+    while :; do
+        _clear
+        panel "备份 · ${file##*/}"
+        kv "网站" "$name"
+        kv "大小" "$(du -h "$file" 2>/dev/null | awk '{print $1}')"
+        kv "位置" "$file"
+        echo
+        mi 1 "下载到电脑" "开临时地址，用浏览器保存"
+        mi 2 "恢复备份" "用这个备份覆盖网站文件"
+        mi 3 "删除备份" "只删这个备份文件" "$RED"
+        mi_back
+        _menu_read "请选择： " || return 0
+        case "$_MENU_INPUT" in
+            1) download_backup "$file"; pause ;;
+            2)
+                echo
+                _ask "用这个备份覆盖网站 ${name} 的文件？输入 y 确认： " || return 0
+                case "$(trim "${_ASK_VALUE:-}")" in
+                    y|Y) restore_backup "$name" "$file" || true ;;
+                    *) info "已取消" ;;
+                esac
+                pause ;;
+            3)
+                echo
+                _ask "删除备份 ${file##*/}？输入 y 确认： " || return 0
+                case "$(trim "${_ASK_VALUE:-}")" in
+                    y|Y) rm -f "$file" 2>/dev/null && ok "已删除备份" || warn "删除失败" ;;
+                    *) info "已取消" ;;
+                esac
+                pause
+                return 0 ;;
+            0|q|Q) return 0 ;;
+            *) _bad_choice "输入 0-3" ;;
+        esac
+    done
+}
+
+backup_menu(){
+    local name="$1" idx cnt max
+    while :; do
+        _clear
+        panel "备份 · ${name}"
+        echo
+        mi 1 "备份网站" "把网站文件和配置打包保存"
+        list_backups "$name" 1
+        cnt="${#_BK_LIST[@]}"
+        max=$((cnt + 1))
+        if [ "$cnt" = "0" ]; then
+            echo "  ${DIM}还没有备份${RESET}"
+        fi
+        mi_back
+        _menu_read "请选择： " || return 0
+        case "$_MENU_INPUT" in
+            1)
+                echo
+                do_backup "$name" || true
+                pause ;;
+            q|Q|0) return 0 ;;
+            *[!0-9]*) _bad_choice "输入 0-${max}" ;;
+            *)
+                idx="$_MENU_INPUT"
+                if [ "$cnt" -gt 0 ] && [ "$idx" -ge 2 ] && [ "$idx" -le "$max" ]; then
+                    backup_action "$name" "${_BK_LIST[$((idx - 2))]}"
+                else
+                    _bad_choice "编号超出范围（0-${max}）"
+                fi ;;
+        esac
+    done
+}
+
+backup_site_entry(){
+    local s
+    if ! nginx_available; then
+        warn "nginx 未安装"
+        info "请先到主菜单 8 安装 / 卸载 nginx"
+        return 0
+    fi
+    if [ -z "$(site_names)" ]; then
+        info "还没有网站，先到主菜单 2 新建静态网站"
+        return 0
+    fi
+    pick_site "选择要备份的网站编号： " || return 0
+    s="$_PICKED_SITE"
+    site_meta_load "$s" || { warn "网站记录不存在：$s"; return 1; }
+    if [ "$S_TYPE" != "static" ]; then
+        warn "只有静态网站可以备份（${s} 是反向代理）"
+        return 0
+    fi
+    backup_menu "$s"
+}
+
 # ---------- 端口 / 状态 / 日志 ----------
 _listening_ports(){
     local out=""
@@ -2152,8 +2382,8 @@ site_manage(){
         mi2 1 "编辑网站" 2 "启用 / 停用"
         mi2 3 "改端口" 4 "查看配置"
         if [ "$S_TYPE" = "static" ]; then
-            mi2 5 "重命名" 6 "远程部署"
-            mi 7 "删除网站" "删除网站配置和记录" "$RED"
+            mi2 5 "重命名" 6 "远程上传"
+            mi2 7 "备份" 8 "删除网站"
         else
             mi2 5 "重命名" 6 "删除网站"
         fi
@@ -2189,13 +2419,19 @@ site_manage(){
                 fi ;;
             7)
                 if [ "$S_TYPE" = "static" ]; then
+                    backup_menu "$name"
+                else
+                    _bad_choice "输入 0-6"
+                fi ;;
+            8)
+                if [ "$S_TYPE" = "static" ]; then
                     delete_site "$name"
                     pause
                     return 0
                 fi
                 _bad_choice "输入 0-6" ;;
             0|q|Q) return 0 ;;
-            *) if [ "$S_TYPE" = "static" ]; then _bad_choice "输入 0-7"; else _bad_choice "输入 0-6"; fi ;;
+            *) if [ "$S_TYPE" = "static" ]; then _bad_choice "输入 0-8"; else _bad_choice "输入 0-6"; fi ;;
         esac
     done
 }
@@ -2533,7 +2769,7 @@ menu(){
         echo
         section "网站"
         mi2 1 "网站管理" 2 "新建静态网站"
-        mi2 3 "新建反向代理" 4 "远程上传"
+        mi2 3 "新建反向代理" 4 "备份网站"
         echo
         section "系统"
         mi2 5 "nginx 服务" 6 "端口管理"
@@ -2547,7 +2783,7 @@ menu(){
             1) site_menu ;;
             2) create_site static; pause ;;
             3) create_site proxy; pause ;;
-            4) deploy_remote; pause ;;
+            4) backup_site_entry; pause ;;
             5) service_menu ;;
             6) port_menu ;;
             7) status_menu ;;
@@ -2582,8 +2818,10 @@ web.sh $VERSION — 独立 nginx 管理脚本（安装 / 启停 / 网站 / 反�
     （文件名 web-<name>.conf），不会改动你手写的其它网站。
   · 静态网站默认目录 /var/www/<name>；新建/编辑静态网站时可开启 SPA 回退
     （try_files $uri $uri/ /index.html），适合 Vue / React 等前端打包产物。
-  · 远程上传：主菜单 4 或 网站管理 → 选网站 → 6 远程部署，输入压缩包 URL（zip / tar.gz /
-    tar.xz / tar.bz2 / tar），下载解压后自动剥离单层目录，部署到该静态网站目录（可选清空或合并覆盖）。
+  · 远程上传：网站管理 → 选网站 → 6 远程上传，输入压缩包 URL（zip / tar.gz / tar.xz /
+    tar.bz2 / tar），下载解压后自动剥离单层目录，部署到该静态网站目录（可选清空或合并覆盖）。
+  · 备份：主菜单 4 备份网站（或 网站管理 → 选静态网站 → 7 备份），可打包网站文件与配置
+    （存到 ${BACKUP_DIR}），并支持浏览器下载（临时起一个 HTTP 下载地址）、恢复、删除。
   · 每个网站可监听不同端口（listen <port>，默认 80）；创建/编辑/改端口时自动检查
     网站间同端口域名重叠、端口被非 nginx 进程占用（占用时询问是否继续）。
     主菜单 6「端口管理」可查看网站端口占用、修改网站端口、一键冲突检查。

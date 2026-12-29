@@ -1,6 +1,6 @@
 # web.sh
 
-![version](https://img.shields.io/badge/version-V0.14-2563eb)
+![version](https://img.shields.io/badge/version-V0.15-2563eb)
 ![platform](https://img.shields.io/badge/platform-Linux-16a34a)
 ![shell](https://img.shields.io/badge/shell-bash-0891b2)
 
@@ -24,10 +24,10 @@ bash <(curl -fsSL https://raw.githubusercontent.com/Eoyz369/WebinLXC/main/web.sh
 
 | 编号 | 功能 | 说明 |
 | :---: | --- | --- |
-| `1` | 网站管理 | 看网站列表，选中后编辑、改端口、改名、部署、删除 |
+| `1` | 网站管理 | 看网站列表，选中后编辑、改端口、改名、上传、备份、删除 |
 | `2` | 新建静态网站 | 放 HTML 网页、前端打包文件 |
 | `3` | 新建反向代理 | 把域名转发到自己的后端程序 |
-| `4` | 远程上传 | 填压缩包链接，下载解压到某个静态网站目录 |
+| `4` | 备份网站 | 备份 / 下载 / 恢复 / 删除网站备份 |
 | `5` | nginx 服务 | 启动 / 停止 / 重启 nginx，检查配置 |
 | `6` | 端口管理 | 改网站端口、看端口被谁占用 |
 | `7` | 状态和日志 | 看运行状态、出错日志、访问日志 |
@@ -44,10 +44,11 @@ bash <(curl -fsSL https://raw.githubusercontent.com/Eoyz369/WebinLXC/main/web.sh
 | `3` | 改端口 | 自动查端口冲突并重载 |
 | `4` | 查看配置 | 看生成的 nginx 配置文件 |
 | `5` | 重命名 | 给网站换个名字 |
-| `6` | 远程部署 | 填压缩包链接，下载解压到网站目录 |
-| `7` | 删除网站 | |
+| `6` | 远程上传 | 填压缩包链接，下载解压到网站目录 |
+| `7` | 备份 | 备份 / 下载 / 恢复 / 删除网站备份 |
+| `8` | 删除网站 | |
 
-反向代理网站没有 `6` 远程部署，`6` 就是删除网站。
+反向代理网站没有 `6` 远程上传和 `7` 备份，`6` 就是删除网站。
 
 ## 网站名称
 
@@ -55,12 +56,14 @@ bash <(curl -fsSL https://raw.githubusercontent.com/Eoyz369/WebinLXC/main/web.sh
 
 ## 远程上传
 
-两种方式都行：
+**1** 网站管理 → 选网站 → **6** 远程上传 → 粘贴压缩包链接（zip / tar.gz / tar.xz / tar.bz2 / tar），自动下载、解压、部署到网站目录。
 
-- 主菜单 **4** 远程上传，先选网站再填链接
-- **1** 网站管理 → 选网站 → **6** 远程部署
+## 备份
 
-粘贴压缩包链接（zip / tar.gz / tar.xz / tar.bz2 / tar），自动下载、解压、部署到网站目录。
+**4** 备份网站（或 **1** 网站管理 → 选网站 → **7** 备份）：
+
+- `1` 备份网站：把网站文件和配置打包保存
+- 选中已有备份后可 **下载到电脑**（给一个临时网址，用浏览器下载）、**恢复备份**、**删除备份**
 
 ## 命令行
 
@@ -78,5 +81,5 @@ web status | list | start | stop | restart | reload | test
 - 支持 Debian / Ubuntu / CentOS / Rocky / Alma / Fedora / Alpine / Arch / openSUSE。
 - LXC 容器没有 systemd 也能用。
 - 只写 `web-<网站名>.conf`，不动其它配置。
-- 删除网站：**1** → 网站编号 → **7**（反向代理是 **6**），会再问一次是否同时删除网站目录。
+- 删除网站：**1** → 网站编号 → **8**（反向代理是 **6**），会再问一次是否同时删除网站目录。
 - 卸载 nginx：**8** → **2** 删除 nginx 和全部网站配置（之后可选是否一并删除网站目录）；**8** → **3** 删除 nginx 和全部网站配置，仅保留网站文件。
