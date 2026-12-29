@@ -1,6 +1,6 @@
 # web.sh
 
-![version](https://img.shields.io/badge/version-V0.3-2563eb)
+![version](https://img.shields.io/badge/version-V0.7-2563eb)
 ![platform](https://img.shields.io/badge/platform-Linux-16a34a)
 ![shell](https://img.shields.io/badge/shell-bash-0891b2)
 
@@ -17,7 +17,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/Eoyz369/WebinLXC/main/web.sh
 ## 快速开始
 
 1. 选 **8** → **1** 安装 nginx
-2. 选 **2** 新建静态网站，填名称、域名、端口、目录
+2. 选 **2** 新建静态网站，填名称、域名、端口（输入 r 用随机端口）、目录
 3. 浏览器打开你的域名
 
 ## 菜单
@@ -70,4 +70,4 @@ web status | list | start | stop | restart | reload | test
 - 支持 Debian / Ubuntu / CentOS / Rocky / Alma / Fedora / Alpine / Arch / openSUSE。
 - LXC 容器没有 systemd 也能用。
 - 只写 `web-<网站名>.conf`，不动其它配置。
-- 删除网站：**1** → 网站编号 → **6**；卸载 nginx：**8** → **2**（需输入 `DELETE`）。
+- 删除网站：**1** → 网站编号 → **6**，会再问一次是否同时删除网站目录；卸载 nginx：**8** → **2**（需输入 `DELETE`）。

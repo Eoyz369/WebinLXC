@@ -1,5 +1,5 @@
 #!/bin/sh
-# web.sh V0.3 - nginx 管理脚本（安装 / 启停 / 网站 / 反向代理 / 部署 / 端口）
+# web.sh V0.7 - nginx 管理脚本（安装 / 启停 / 网站 / 反向代理 / 部署 / 端口）
 
 if [ -z "${BASH_VERSION:-}" ]; then
     _web_bash=""
@@ -61,7 +61,7 @@ if [ -n "${BASH_VERSION:-}" ]; then
 fi
 export LANG=C.UTF-8 LC_ALL=C.UTF-8
 
-VERSION="V0.3"
+VERSION="V0.7"
 
 # ---------- 更新地址 ----------
 UPDATE_URL="https://raw.githubusercontent.com/Eoyz369/WebinLXC/main/web.sh"
@@ -481,29 +481,68 @@ _nginx_timeout_cmd(){
     if command -v timeout >/dev/null 2>&1; then printf 'timeout 600'; fi
 }
 
+_apt_dpkg_opts="-o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o Dpkg::Use-Pty=0"
+
+_bar(){
+    local n="$1" total=20 s="" i=0
+    [ "$n" -gt "$total" ] && n="$total"
+    [ "$n" -lt 0 ] && n=0
+    while [ "$i" -lt "$n" ]; do s="${s}#"; i=$((i + 1)); done
+    while [ "$i" -lt "$total" ]; do s="${s}-"; i=$((i + 1)); done
+    printf '%s' "$s"
+}
+
+_run_progress(){
+    local msg="$1" log="$2" rc=0 pid=0 start=0 elapsed=0 n=0 hint=""
+    shift 2
+    if [ ! -t 1 ]; then
+        printf '  → %s\n' "$msg"
+        "$@" </dev/null >>"$log" 2>&1
+        return $?
+    fi
+    ( "$@" </dev/null >>"$log" 2>&1 ) &
+    pid=$!
+    start=$SECONDS
+    while kill -0 "$pid" 2>/dev/null; do
+        elapsed=$((SECONDS - start))
+        n=$((elapsed % 21))
+        hint="$(tail -n 1 "$log" 2>/dev/null | tr -d '\r' | cut -c1-46)"
+        printf '\r\033[K  → %s  [%s] %3ds  %s' "$msg" "$(_bar "$n")" "$elapsed" "$hint"
+        sleep 0.2 2>/dev/null || sleep 1
+    done
+    wait "$pid" 2>/dev/null || rc=$?
+    elapsed=$((SECONDS - start))
+    if [ "$rc" = "0" ]; then
+        printf '\r\033[K  %s✓%s %s  [%s] %ds\n' "$GREEN" "$RESET" "$msg" "$(_bar 20)" "$elapsed"
+    else
+        printf '\r\033[K  %s✗%s %s  [%s] %ds\n' "$RED" "$RESET" "$msg" "$(_bar 20)" "$elapsed"
+    fi
+    return "$rc"
+}
+
 nginx_install(){
     local log="$NGINX_INSTALL_LOG" rc=0 T=""
     T="$(_nginx_timeout_cmd)"
     : > "$log" 2>/dev/null || true
     case "$OS" in
         debian|ubuntu|armbian|raspbian)
-            DEBIAN_FRONTEND=noninteractive $T apt-get update -y >>"$log" 2>&1 || true
-            DEBIAN_FRONTEND=noninteractive $T apt-get install -y nginx >>"$log" 2>&1 || rc=$? ;;
+            _run_progress "更新软件源" "$log" env DEBIAN_FRONTEND=noninteractive $T apt-get update -y || true
+            _run_progress "下载并安装 nginx" "$log" env DEBIAN_FRONTEND=noninteractive $T apt-get install -y $_apt_dpkg_opts nginx || rc=$? ;;
         centos|rhel|rocky|almalinux|fedora|amazon|ol)
             if command -v dnf >/dev/null 2>&1; then
-                $T dnf install -y nginx >>"$log" 2>&1 || rc=$?
+                _run_progress "安装 nginx" "$log" $T dnf install -y nginx || rc=$?
             elif command -v yum >/dev/null 2>&1; then
-                $T yum install -y epel-release >>"$log" 2>&1 || true
-                $T yum install -y nginx >>"$log" 2>&1 || rc=$?
+                _run_progress "安装 epel 源" "$log" $T yum install -y epel-release || true
+                _run_progress "安装 nginx" "$log" $T yum install -y nginx || rc=$?
             else
                 return 1
             fi ;;
         alpine)
-            $T apk add nginx >>"$log" 2>&1 || rc=$? ;;
+            _run_progress "安装 nginx" "$log" $T apk add nginx || rc=$? ;;
         arch|manjaro)
-            $T pacman -Sy --noconfirm --needed nginx >>"$log" 2>&1 || rc=$? ;;
+            _run_progress "安装 nginx" "$log" $T pacman -Sy --noconfirm --needed nginx || rc=$? ;;
         opensuse*|suse|sles)
-            $T zypper --non-interactive install -y nginx >>"$log" 2>&1 || rc=$? ;;
+            _run_progress "安装 nginx" "$log" $T zypper --non-interactive install -y nginx || rc=$? ;;
         *)
             return 1 ;;
     esac
@@ -524,23 +563,21 @@ nginx_uninstall(){
     : > "$log" 2>/dev/null || true
     case "$OS" in
         debian|ubuntu|armbian|raspbian)
-            # 只用一趟 autoremove：nginx 是元包，会顺带收掉 nginx-core / nginx-common；
-            # 两轮 apt 事务在内存紧张的小鸡上容易被 OOM Killer 干掉。
-            DEBIAN_FRONTEND=noninteractive $T apt-get autoremove -y nginx >>"$log" 2>&1 || rc=$? ;;
+            _run_progress "卸载 nginx 软件包" "$log" env DEBIAN_FRONTEND=noninteractive $T apt-get autoremove -y $_apt_dpkg_opts nginx || rc=$? ;;
         centos|rhel|rocky|almalinux|fedora|amazon|ol)
             if command -v dnf >/dev/null 2>&1; then
-                $T dnf remove -y nginx >>"$log" 2>&1 || rc=$?
+                _run_progress "卸载 nginx 软件包" "$log" $T dnf remove -y nginx || rc=$?
             elif command -v yum >/dev/null 2>&1; then
-                $T yum remove -y nginx >>"$log" 2>&1 || rc=$?
+                _run_progress "卸载 nginx 软件包" "$log" $T yum remove -y nginx || rc=$?
             else
                 return 1
             fi ;;
         alpine)
-            $T apk del nginx >>"$log" 2>&1 || rc=$? ;;
+            _run_progress "卸载 nginx 软件包" "$log" $T apk del nginx || rc=$? ;;
         arch|manjaro)
-            $T pacman -R --noconfirm nginx >>"$log" 2>&1 || rc=$? ;;
+            _run_progress "卸载 nginx 软件包" "$log" $T pacman -R --noconfirm nginx || rc=$? ;;
         opensuse*|suse|sles)
-            $T zypper --non-interactive remove -y nginx >>"$log" 2>&1 || rc=$? ;;
+            _run_progress "卸载 nginx 软件包" "$log" $T zypper --non-interactive remove -y nginx || rc=$? ;;
         *)
             return 1 ;;
     esac
@@ -935,6 +972,23 @@ _port_check_for_site(){
     return 0
 }
 
+_random_port(){
+    local p n=0 domain="${1:-}" exclude="${2:-}"
+    while [ "$n" -lt 200 ]; do
+        if [ -r /dev/urandom ]; then
+            p="$(od -An -N2 -tu2 /dev/urandom 2>/dev/null | tr -dc '0-9')"
+        fi
+        [ -n "$p" ] || p="${RANDOM:-$$}"
+        p=$(( 10000 + p % 20000 ))
+        if ! _port_listening "$p" && [ -z "$(_site_port_conflict "$p" "$domain" "$exclude" 2>/dev/null || true)" ]; then
+            printf '%s' "$p"
+            return 0
+        fi
+        n=$((n + 1))
+    done
+    return 1
+}
+
 is_valid_path(){
     local p="$1"
     case "$p" in /*) ;; *) return 1 ;; esac
@@ -1166,10 +1220,16 @@ create_site(){
     done
 
     while :; do
-        _ask "  监听端口（直接回车 = 80；每个网站可用不同端口）： " || return
+        _ask "  监听端口（直接回车 = 80；输入 r = 随机空闲端口）： " || return
         port="$(trim "${_ASK_VALUE:-}")"
-        [ -n "$port" ] || port="80"
-        if ! is_valid_port "$port"; then warn "端口必须是 1-65535 的数字"; continue; fi
+        case "$port" in
+            r|R|rand|random|随机)
+                port="$(_random_port "$domain" "")" || { warn "找不到空闲端口，请手动输入"; continue; }
+                info "已随机选择端口：${port}"
+                ;;
+            '') port="80" ;;
+        esac
+        if ! is_valid_port "$port"; then warn "端口必须是 1-65535 的数字（或输入 r 随机）"; continue; fi
         _port_check_for_site "$port" "$domain" "" || continue
         break
     done
@@ -1182,7 +1242,7 @@ create_site(){
             if is_valid_path "$root"; then break; fi
             warn "目录必须是以 / 开头的绝对路径，且不能含空格、分号或引号"
         done
-        _ask "  单页应用（SPA）回退？输入 y 开启，其它关闭： " || return
+        _ask "  单页应用（Vue/React 这类前端）？输入 y 开启，其它关闭： " || return
         case "$(trim "${_ASK_VALUE:-}")" in
             y|Y) spa="1" ;;
             *)   spa="0" ;;
@@ -1267,9 +1327,15 @@ edit_site(){
     is_valid_domain "$new_domain" || { warn "域名格式不对"; return 1; }
 
     while :; do
-        _ask "  监听端口（当前：${S_PORT}）： " || return
+        _ask "  监听端口（当前：${S_PORT}；输入 r = 随机空闲端口）： " || return
         new_port="$(trim "${_ASK_VALUE:-}")"
         [ -n "$new_port" ] || new_port="$S_PORT"
+        case "$new_port" in
+            r|R|rand|random|随机)
+                new_port="$(_random_port "$new_domain" "$name")" || { warn "找不到空闲端口，请手动输入"; continue; }
+                info "已随机选择端口：${new_port}"
+                ;;
+        esac
         if ! is_valid_port "$new_port"; then warn "端口无效"; continue; fi
         [ "$new_port" = "$S_PORT" ] && break
         _port_check_for_site "$new_port" "$new_domain" "$name" || continue
@@ -1437,18 +1503,44 @@ rename_site(){
     return 0
 }
 
+_safe_delete_root(){
+    local d="$1" self="${2:-}" n root
+    case "$d" in
+        ""|/|/var|/var/www|/var/www/html|/srv|/usr|/usr/share|/usr/share/nginx|/usr/share/nginx/html|/etc|/home|/root|/opt|/bin|/boot|/dev|/proc|/sys|/run|/tmp|/lib|/lib64) return 1 ;;
+    esac
+    case "$d" in
+        /*/*) ;;
+        *) return 1 ;;
+    esac
+    case "$d" in
+        *[[:space:]]*|*[!A-Za-z0-9._/@+~-]*|*/../*|*/..|*/./*|*/.) return 1 ;;
+    esac
+    [ -L "$d" ] && return 1
+    for n in $(site_names); do
+        [ "$n" = "$self" ] && continue
+        site_meta_load "$n" || continue
+        root="$S_ROOT"
+        [ -n "$root" ] || continue
+        case "$root" in
+            "$d"|"$d"/*) return 1 ;;
+        esac
+    done
+    return 0
+}
+
 delete_site(){
-    local name="$1" conf dis
+    local name="$1" conf dis stype="" sroot=""
     site_meta_load "$name" || return 1
+    stype="$S_TYPE"; sroot="$S_ROOT"
     conf="$(site_conf_file "$name")"
     dis="$SITE_DISABLED_DIR/${SITE_CONF_PREFIX}${name}.conf"
     echo
     kv "网站名称" "$name"
-    if [ "$S_TYPE" = "static" ]; then kv "类型" "静态网站"; else kv "类型" "反向代理"; fi
+    if [ "$stype" = "static" ]; then kv "类型" "静态网站"; else kv "类型" "反向代理"; fi
     kv "域名" "$S_DOMAIN"
     kv "监听端口" "$S_PORT"
-    if [ "$S_TYPE" = "static" ]; then
-        kv "网站目录" "$S_ROOT"
+    if [ "$stype" = "static" ]; then
+        kv "网站目录" "$sroot"
     else
         kv "后端地址" "$S_UPSTREAM"
     fi
@@ -1462,19 +1554,20 @@ delete_site(){
     rm -f "$SITE_META_DIR/${name}.meta" 2>/dev/null || true
     nginx_reload >/dev/null 2>&1 || true
     ok "网站 ${name} 已删除"
-    if [ "$S_TYPE" = "static" ] && [ -d "$S_ROOT" ]; then
-        _ask "同时删除网站目录 ${S_ROOT}？输入 y 确认，其它保留： " || return 0
+    if [ "$stype" = "static" ] && [ -n "$sroot" ] && [ -d "$sroot" ]; then
+        _ask "同时删除网站目录 ${sroot}？输入 y 删除，其它保留： " || { info "已保留目录 ${sroot}"; return 0; }
         case "$(trim "${_ASK_VALUE:-}")" in
             y|Y)
-                case "$S_ROOT" in
-                    /|/var|/var/www|/srv|/usr|/usr/share|/usr/share/nginx|/etc)
-                        warn "拒绝删除系统目录：$S_ROOT" ;;
-                    /var/www/*|/srv/*|/usr/share/nginx/*)
-                        rm -rf -- "$S_ROOT" 2>/dev/null && ok "已删除目录 ${S_ROOT}" || warn "删除目录失败：${S_ROOT}" ;;
-                    *)
-                        warn "为安全起见只自动删除 /var/www、/srv、/usr/share/nginx 下的目录；请手动处理：${S_ROOT}" ;;
-                esac ;;
-            *) info "已保留目录 ${S_ROOT}" ;;
+                if _safe_delete_root "$sroot" "$name"; then
+                    if rm -rf -- "$sroot" 2>/dev/null; then
+                        ok "已删除目录 ${sroot}"
+                    else
+                        warn "删除目录失败：${sroot}"
+                    fi
+                else
+                    warn "该目录受保护（系统目录、符号链接，或包含其它网站），请手动处理：${sroot}"
+                fi ;;
+            *) info "已保留目录 ${sroot}" ;;
         esac
     fi
     return 0
@@ -1814,7 +1907,7 @@ install_menu(){
                     pause
                     continue
                 fi
-                info "正在安装 nginx（可能需要几分钟）…"
+                info "正在安装 nginx…"
                 if nginx_install; then
                     detect_nginx_dir
                     ok "nginx 安装完成：$(nginx_version)"
@@ -1841,15 +1934,16 @@ install_menu(){
                     pause
                     continue
                 fi
+                info "正在卸载 nginx，请稍候…"
                 case "$INIT" in
                     systemd)
-                        systemctl stop nginx >/dev/null 2>&1 || true
-                        systemctl disable nginx >/dev/null 2>&1 || true ;;
+                        timeout 15 systemctl stop nginx >/dev/null 2>&1 || true
+                        timeout 15 systemctl disable nginx >/dev/null 2>&1 || true ;;
                     openrc)
-                        "$RC_SERVICE" nginx stop >/dev/null 2>&1 || true
-                        "$RC_UPDATE" del nginx default >/dev/null 2>&1 || true ;;
+                        timeout 15 "$RC_SERVICE" nginx stop >/dev/null 2>&1 || true
+                        timeout 15 "$RC_UPDATE" del nginx default >/dev/null 2>&1 || true ;;
                     sysv)
-                        [ -x /etc/init.d/nginx ] && /etc/init.d/nginx stop >/dev/null 2>&1 || true ;;
+                        [ -x /etc/init.d/nginx ] && timeout 15 /etc/init.d/nginx stop >/dev/null 2>&1 || true ;;
                 esac
                 local n
                 for n in $(site_names); do
@@ -2156,9 +2250,15 @@ change_site_port(){
     kv "当前端口" "$cur_port"
     kv "域名" "$S_DOMAIN"
     while :; do
-        _ask "  新的监听端口（直接回车取消）： " || return 0
+        _ask "  新的监听端口（直接回车取消；输入 r = 随机空闲端口）： " || return 0
         new_port="$(trim "${_ASK_VALUE:-}")"
         [ -n "$new_port" ] || { info "已取消"; return 0; }
+        case "$new_port" in
+            r|R|rand|random|随机)
+                new_port="$(_random_port "$S_DOMAIN" "$name")" || { warn "找不到空闲端口，请手动输入"; continue; }
+                info "已随机选择端口：${new_port}"
+                ;;
+        esac
         if ! is_valid_port "$new_port"; then warn "端口必须是 1-65535 的数字"; continue; fi
         [ "$new_port" = "$cur_port" ] && { info "端口未变化"; return 0; }
         _port_check_for_site "$new_port" "$S_DOMAIN" "$name" || continue
