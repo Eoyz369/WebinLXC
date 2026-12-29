@@ -1,5 +1,5 @@
 #!/bin/sh
-# web.sh V0.7 - nginx 管理脚本（安装 / 启停 / 网站 / 反向代理 / 部署 / 端口）
+# web.sh V0.8 - nginx 管理脚本（安装 / 启停 / 网站 / 反向代理 / 部署 / 端口）
 
 if [ -z "${BASH_VERSION:-}" ]; then
     _web_bash=""
@@ -61,7 +61,7 @@ if [ -n "${BASH_VERSION:-}" ]; then
 fi
 export LANG=C.UTF-8 LC_ALL=C.UTF-8
 
-VERSION="V0.7"
+VERSION="V0.8"
 
 # ---------- 更新地址 ----------
 UPDATE_URL="https://raw.githubusercontent.com/Eoyz369/WebinLXC/main/web.sh"
@@ -1607,6 +1607,33 @@ _http_fetch(){
     fi
 }
 
+_http_fetch_quick(){
+    local url="$1" out="$2"
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL --connect-timeout 5 --max-time 25 -o "$out" "$url" >/dev/null 2>&1
+    elif command -v wget >/dev/null 2>&1; then
+        wget -q -T 8 -t 1 -O "$out" "$url" >/dev/null 2>&1
+    else
+        return 127
+    fi
+}
+
+_fetch_update_script(){
+    local url="$1" out="$2" base="" user="" repo="" branch="" rest="" alt=""
+    _http_fetch_quick "$url" "$out" && [ -s "$out" ] && return 0
+    case "$url" in
+        https://raw.githubusercontent.com/*)
+            base="${url#https://raw.githubusercontent.com/}"
+            user="${base%%/*}"; base="${base#*/}"
+            repo="${base%%/*}"; base="${base#*/}"
+            branch="${base%%/*}"; rest="${base#*/}"
+            alt="https://cdn.jsdelivr.net/gh/${user}/${repo}@${branch}/${rest}"
+            _http_fetch_quick "$alt" "$out" && [ -s "$out" ] && return 0
+            ;;
+    esac
+    return 1
+}
+
 # 识别压缩包类型：先看魔数（可靠），再看 URL 扩展名（兜底，尤其未压缩 tar）
 # 输出：zip / tar.gz / tar.xz / tar.bz2 / tar；无法识别返回 1
 _detect_archive(){
@@ -2140,7 +2167,7 @@ check_update(){
         warn "无法创建临时目录（${TMPDIR:-/tmp}）"
         return 1
     fi
-    if ! _http_fetch "$url" "$tmp/web.sh"; then
+    if ! _fetch_update_script "$url" "$tmp/web.sh"; then
         warn "无法获取远程脚本（请检查网络、链接或代理）"
         rm -rf -- "$tmp" 2>/dev/null || true
         return 1
@@ -2514,7 +2541,7 @@ ensure_web_cmd(){
         [ -n "${UPDATE_URL:-}" ] || return 0
         command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1 || return 0
         tmp="${target}.new.$$"
-        _http_fetch "$UPDATE_URL" "$tmp" >/dev/null 2>&1 || { rm -f "$tmp" 2>/dev/null; return 0; }
+        _fetch_update_script "$UPDATE_URL" "$tmp" >/dev/null 2>&1 || { rm -f "$tmp" 2>/dev/null; return 0; }
         grep -q '^VERSION=' "$tmp" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 0; }
     fi
     chmod +x "$tmp" 2>/dev/null || true
