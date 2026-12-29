@@ -1,6 +1,6 @@
 # web.sh
 
-![version](https://img.shields.io/badge/version-V0.2-2563eb)
+![version](https://img.shields.io/badge/version-V0.3-2563eb)
 ![platform](https://img.shields.io/badge/platform-Linux-16a34a)
 ![shell](https://img.shields.io/badge/shell-bash-0891b2)
 
@@ -9,8 +9,7 @@
 ## 安装
 
 ```bash
-curl -fsSL -o web.sh https://raw.githubusercontent.com/Eoyz369/WebinLXC/main/web.sh
-bash web.sh
+bash <(curl -fsSL https://raw.githubusercontent.com/Eoyz369/WebinLXC/main/web.sh)
 ```
 
 首次运行会自动装好 `web` 命令，以后直接输入 `web` 打开菜单。

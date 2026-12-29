@@ -1,5 +1,5 @@
 #!/bin/sh
-# web.sh V0.2 - nginx 管理脚本（安装 / 启停 / 网站 / 反向代理 / 部署 / 端口）
+# web.sh V0.3 - nginx 管理脚本（安装 / 启停 / 网站 / 反向代理 / 部署 / 端口）
 
 if [ -z "${BASH_VERSION:-}" ]; then
     _web_bash=""
@@ -11,25 +11,39 @@ if [ -z "${BASH_VERSION:-}" ]; then
         *) echo "错误：未找到 bash，本脚本需要 bash 运行（请先安装：apt install bash / apk add bash）" >&2; exit 1 ;;
     esac
     _web_self="$0"
-    if [ -r "$_web_self" ] && [ "$(tr -cd '\r' < "$_web_self" 2>/dev/null | wc -c)" -gt 0 ] 2>/dev/null; then
-        if tr -d '\r' < "$_web_self" > "${_web_self}.lf.tmp" 2>/dev/null; then
-            cat "${_web_self}.lf.tmp" > "$_web_self" 2>/dev/null || true
-            chmod 0755 "$_web_self" 2>/dev/null || true
-            rm -f "${_web_self}.lf.tmp" 2>/dev/null
-            printf '\033[33m⚠ 检测到 CRLF 行尾，已自动转换为 LF\033[0m\n'
-        fi
-    fi
     _web_target="$_web_self"
+    _web_from_pipe=0
     case "$_web_target" in
+        /dev/fd/*|/proc/self/fd/*|/dev/stdin|/dev/stdin/*|-)
+            _web_tmp="$(mktemp /tmp/web.sh.XXXXXX 2>/dev/null || printf '/tmp/web.sh.%s' "$$")"
+            if cat "$_web_self" > "$_web_tmp" 2>/dev/null && [ -s "$_web_tmp" ]; then
+                _web_target="$_web_tmp"
+                _web_from_pipe=1
+            else
+                rm -f "$_web_tmp" 2>/dev/null
+                echo "错误：无法读取脚本内容（\$0=$_web_self）。" >&2
+                echo "请改用：bash ./web.sh  执行。" >&2
+                exit 1
+            fi
+            ;;
         /*) : ;;
         */*) _web_target="$(cd "$(dirname "$_web_target")" 2>/dev/null && pwd)/$(basename "$_web_target")" ;;
         *)   _web_target="$(pwd)/$_web_target" ;;
     esac
+    if [ -r "$_web_target" ] && [ "$(tr -cd '\r' < "$_web_target" 2>/dev/null | wc -c)" -gt 0 ] 2>/dev/null; then
+        if tr -d '\r' < "$_web_target" > "${_web_target}.lf.tmp" 2>/dev/null; then
+            cat "${_web_target}.lf.tmp" > "$_web_target" 2>/dev/null || true
+            chmod 0755 "$_web_target" 2>/dev/null || true
+            rm -f "${_web_target}.lf.tmp" 2>/dev/null
+            printf '\033[33m⚠ 检测到 CRLF 行尾，已自动转换为 LF\033[0m\n'
+        fi
+    fi
     if [ ! -r "$_web_target" ]; then
         echo "错误：无法重新以 bash 运行本脚本（\$0=$_web_self）。" >&2
         echo "请改用：bash ./web.sh  执行。" >&2
         exit 1
     fi
+    [ "$_web_from_pipe" = "1" ] && export WEB_FROM_PIPE=1
     exec "$_web_bash" "$_web_target" "$@" || {
         echo "错误：无法切换到 bash 执行（exec $_web_bash 失败）。" >&2
         echo "请手动执行：$_web_bash \"$_web_target\"" >&2
@@ -47,7 +61,7 @@ if [ -n "${BASH_VERSION:-}" ]; then
 fi
 export LANG=C.UTF-8 LC_ALL=C.UTF-8
 
-VERSION="V0.2"
+VERSION="V0.3"
 
 # ---------- 更新地址 ----------
 UPDATE_URL="https://raw.githubusercontent.com/Eoyz369/WebinLXC/main/web.sh"
@@ -2373,30 +2387,38 @@ EOF
 }
 
 ensure_web_cmd(){
-    local self="" target="${WEB_BIN:-/usr/local/bin/web}" dir
+    local self="" target="${WEB_BIN:-/usr/local/bin/web}" dir tmp=""
     self="${BASH_SOURCE[0]:-$0}"
     case "$self" in
         */*) ;;
         *) self="$(command -v -- "$self" 2>/dev/null || true)" ;;
     esac
-    [ -f "$self" ] || return 0
-    dir="$(cd "$(dirname "$self")" 2>/dev/null && pwd)" || return 0
-    self="${dir}/$(basename "$self")"
-    [ "$self" = "$target" ] && return 0
-    if [ -L "$target" ] && [ "$(readlink "$target" 2>/dev/null)" = "$self" ]; then
+    if [ -L "$target" ] && [ -n "$self" ] && [ "$(readlink "$target" 2>/dev/null)" = "$self" ]; then
         return 0
     fi
     if [ -e "$target" ] && ! grep -q "web.sh" "$target" 2>/dev/null; then
         return 0
     fi
     mkdir -p "$(dirname "$target")" 2>/dev/null || return 0
-    if ln -sf "$self" "$target" 2>/dev/null; then
-        chmod +x "$target" 2>/dev/null || true
+    if [ -f "$self" ] && [ "${WEB_FROM_PIPE:-0}" != "1" ]; then
+        dir="$(cd "$(dirname "$self")" 2>/dev/null && pwd)" || return 0
+        self="${dir}/$(basename "$self")"
+        [ "$self" = "$target" ] && return 0
+        if ln -sf "$self" "$target" 2>/dev/null; then
+            chmod +x "$target" 2>/dev/null || true
+            return 0
+        fi
+        tmp="${target}.new.$$"
+        cp -f "$self" "$tmp" 2>/dev/null || return 0
     else
-        cp -f "$self" "${target}.new.$$" 2>/dev/null || return 0
-        chmod +x "${target}.new.$$" 2>/dev/null || true
-        mv -f "${target}.new.$$" "$target" 2>/dev/null || { rm -f "${target}.new.$$" 2>/dev/null; return 0; }
+        [ -n "${UPDATE_URL:-}" ] || return 0
+        command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1 || return 0
+        tmp="${target}.new.$$"
+        _http_fetch "$UPDATE_URL" "$tmp" >/dev/null 2>&1 || { rm -f "$tmp" 2>/dev/null; return 0; }
+        grep -q '^VERSION=' "$tmp" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 0; }
     fi
+    chmod +x "$tmp" 2>/dev/null || true
+    mv -f "$tmp" "$target" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 0; }
 }
 
 main(){
