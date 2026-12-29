@@ -6,7 +6,7 @@
 #   下面是 sh 兼容的引导段：确认有 bash 后立刻把控制权交回 bash，
 #   并顺手把 CRLF 修掉，之后全部逻辑仍由 bash 执行。
 # ============================================================
-# web.sh V1.4 - 独立 nginx 管理脚本（安装 / 启停 / 站点 / 反向代理 / 远程部署 / 端口管理）
+# web.sh V0.1 - 独立 nginx 管理脚本（安装 / 启停 / 站点 / 反向代理 / 远程部署 / 端口管理）
 #
 # 完全独立运行，不依赖任何其它脚本，也不改动其它脚本的配置。
 # 支持 Debian / Ubuntu / CentOS / Rocky / Alma / Fedora / Alpine / Arch / openSUSE，
@@ -75,7 +75,11 @@ if [ -n "${BASH_VERSION:-}" ]; then
 fi
 export LANG=C.UTF-8 LC_ALL=C.UTF-8
 
-VERSION="V1.4"
+VERSION="V0.1"
+
+# ---------- 更新地址 ----------
+# 改成你的 GitHub 仓库 raw 地址；留占位时「检测更新」会提示未配置。
+UPDATE_URL="https://raw.githubusercontent.com/USER/REPO/main/web.sh"
 
 # ---------- 路径常量 ----------
 WEB_ETC="/etc/web.sh"                          # web.sh 自己的数据目录
@@ -1904,6 +1908,98 @@ site_manage(){
     done
 }
 
+# ---------- 检测更新 ----------
+# 版本比较：$1 > $2 返回 0（按点分段数值比较，支持 V0.1 / 1.2.3）
+_ver_gt(){
+    local a="${1#[Vv]}" b="${2#[Vv]}"
+    awk -v a="$a" -v b="$b" 'BEGIN {
+        na=split(a,A,"."); nb=split(b,B,".");
+        n=(na>nb?na:nb);
+        for(i=1;i<=n;i++){
+            x=(i<=na?A[i]+0:0); y=(i<=nb?B[i]+0:0);
+            if(x>y) exit 0;
+            if(x<y) exit 1;
+        }
+        exit 1;
+    }'
+}
+
+check_update(){
+    local url="${UPDATE_URL:-}" tmp="" remote="" cur="$VERSION" real="" base=""
+    echo
+    if [ -z "$url" ]; then
+        warn "未配置更新地址（UPDATE_URL 为空）"
+        return 1
+    fi
+    case "$url" in
+        *USER/REPO*|*你的*|*your*)
+            warn "更新地址还是占位符"
+            info "请把脚本里的 UPDATE_URL 改成你的 GitHub raw 地址"
+            return 1 ;;
+    esac
+    info "当前版本：$cur"
+    info "检查更新：$url"
+    tmp="$(mktemp -d "${TMPDIR:-/tmp}/webupdate.XXXXXX" 2>/dev/null || true)"
+    if [ -z "$tmp" ] || [ ! -d "$tmp" ]; then
+        warn "无法创建临时目录（${TMPDIR:-/tmp}）"
+        return 1
+    fi
+    if ! _http_fetch "$url" "$tmp/web.sh"; then
+        warn "无法获取远程脚本（请检查网络、链接或代理）"
+        rm -rf -- "$tmp" 2>/dev/null || true
+        return 1
+    fi
+    remote="$(sed -n 's/^VERSION="\([^"]*\)".*/\1/p' "$tmp/web.sh" 2>/dev/null | head -n1)"
+    if [ -z "$remote" ]; then
+        warn "远程脚本里没有找到 VERSION，更新地址可能不对"
+        rm -rf -- "$tmp" 2>/dev/null || true
+        return 1
+    fi
+    kv "最新版本" "$remote"
+    if ! _ver_gt "$remote" "$cur"; then
+        ok "已是最新版本"
+        rm -rf -- "$tmp" 2>/dev/null || true
+        return 0
+    fi
+    echo
+    ok "发现新版本：$cur → $remote"
+    _ask "  是否现在更新？输入 y 更新，其它取消： " || { rm -rf -- "$tmp" 2>/dev/null || true; return 0; }
+    case "$(trim "${_ASK_VALUE:-}")" in
+        y|Y) ;;
+        *) info "已取消"; rm -rf -- "$tmp" 2>/dev/null || true; return 0 ;;
+    esac
+    if ! bash -n "$tmp/web.sh" 2>/dev/null; then
+        warn "远程脚本语法校验失败，已中止更新"
+        rm -rf -- "$tmp" 2>/dev/null || true
+        return 1
+    fi
+    # 定位自身脚本文件：管道运行（curl | bash）时 $0 不是脚本文件
+    real="$0"
+    case "$real" in
+        */*|*.sh) ;;
+        *) real="" ;;
+    esac
+    if [ -z "$real" ] || [ ! -f "$real" ]; then
+        warn "无法定位当前脚本文件（可能通过管道运行）"
+        info "请先下载到文件再运行：curl -fsSL -o web.sh ${url} && bash web.sh"
+        rm -rf -- "$tmp" 2>/dev/null || true
+        return 1
+    fi
+    real="$(cd "$(dirname "$real")" 2>/dev/null && pwd)/$(basename "$real")"
+    base="$(basename "$real")"
+    cp -f "$real" "${real}.bak" 2>/dev/null || true
+    if ! cp -f "$tmp/web.sh" "$real" 2>/dev/null; then
+        warn "写入失败，原脚本未改动（备份在 ${real}.bak）"
+        rm -rf -- "$tmp" 2>/dev/null || true
+        return 1
+    fi
+    chmod +x "$real" 2>/dev/null || true
+    rm -rf -- "$tmp" 2>/dev/null || true
+    ok "已更新到 $remote（旧版备份在 ${real}.bak）"
+    info "重新运行 bash ${base} 即可使用新版"
+    return 0
+}
+
 # ---------- 端口管理 ----------
 show_site_ports(){
     local names name n=0 st owner
@@ -2119,6 +2215,7 @@ menu(){
         mi 3 "站点管理" "新建 · 部署 · 管理"
         mi 4 "端口管理" "查看 · 修改 · 冲突检查"
         mi 5 "状态与日志" "运行状态 · 日志"
+        mi 6 "检测更新" "从 GitHub 检查新版本"
         echo
         mi 0 "退出"
         echo
@@ -2131,10 +2228,11 @@ menu(){
             3) site_menu ;;
             4) port_menu ;;
             5) status_menu ;;
+            6) check_update; pause ;;
             r|R) _clear; nginx_reload && ok "nginx 已重载" || true; pause ;;
             t|T) _clear; nginx_test; pause ;;
             q|Q|0) exit 0 ;;
-            *) _bad_choice "输入 0-5，或 r/t/q" ;;
+            *) _bad_choice "输入 0-6，或 r/t/q" ;;
         esac
     done
 }
@@ -2152,6 +2250,7 @@ web.sh $VERSION — 独立 nginx 管理脚本（安装 / 启停 / 站点 / 反�
   bash web.sh restart      重启 nginx（需 root）
   bash web.sh test         校验 nginx 配置
   bash web.sh reload       重载 nginx（需 root）
+  bash web.sh check-update 检测更新（需先配置 UPDATE_URL）
   bash web.sh version      查看版本
   bash web.sh help         显示帮助
 
@@ -2169,6 +2268,8 @@ web.sh $VERSION — 独立 nginx 管理脚本（安装 / 启停 / 站点 / 反�
   · 适配 LXC 容器：无 systemd 时自动改用 /etc/init.d/nginx 或直接进程方式，
     无 init 环境下容器重启后需重新启动 nginx。
   · 卸载 nginx 会移除整个 nginx 软件包（含你自己配置的其它站点），需输入 DELETE 确认。
+  · 检测更新：主菜单 6 或 bash web.sh check-update；需把脚本里的 UPDATE_URL 改成你的
+    GitHub raw 地址（如 https://raw.githubusercontent.com/USER/REPO/main/web.sh）。
 EOF
 }
 
@@ -2187,6 +2288,7 @@ main(){
         restart) need_root; svc_restart ;;
         test) nginx_test ;;
         reload) need_root; nginx_reload && ok "nginx 已重载" || exit 1 ;;
+        check-update|update) check_update ;;
         *) usage; exit 1 ;;
     esac
 }
