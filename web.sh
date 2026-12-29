@@ -1,5 +1,5 @@
 #!/bin/sh
-# web.sh V0.8 - nginx 管理脚本（安装 / 启停 / 网站 / 反向代理 / 部署 / 端口）
+# web.sh V0.12 - nginx 管理脚本（安装 / 启停 / 网站 / 反向代理 / 部署 / 端口）
 
 if [ -z "${BASH_VERSION:-}" ]; then
     _web_bash=""
@@ -61,7 +61,7 @@ if [ -n "${BASH_VERSION:-}" ]; then
 fi
 export LANG=C.UTF-8 LC_ALL=C.UTF-8
 
-VERSION="V0.8"
+VERSION="V0.12"
 
 # ---------- 更新地址 ----------
 UPDATE_URL="https://raw.githubusercontent.com/Eoyz369/WebinLXC/main/web.sh"
@@ -594,10 +594,9 @@ nginx_uninstall(){
 
 nginx_running(){
     if [ "$INIT" = "systemd" ] && command -v systemctl >/dev/null 2>&1; then
-        systemctl is-active --quiet nginx 2>/dev/null && return 0 || return 1
-    fi
-    if [ "$INIT" = "openrc" ] && [ -n "$RC_SERVICE" ]; then
-        "$RC_SERVICE" nginx status >/dev/null 2>&1 && return 0 || return 1
+        systemctl is-active --quiet nginx 2>/dev/null && return 0
+    elif [ "$INIT" = "openrc" ] && [ -n "$RC_SERVICE" ]; then
+        "$RC_SERVICE" nginx status >/dev/null 2>&1 && return 0
     fi
     local f pid=""
     for f in /run/nginx.pid /var/run/nginx.pid; do
@@ -698,7 +697,13 @@ svc_start(){
     case "$INIT" in
         systemd)
             systemctl enable nginx >/dev/null 2>&1 || true
-            systemctl start nginx >/dev/null 2>&1 || true ;;
+            systemctl start nginx >/dev/null 2>&1 || true
+            if ! nginx_running && [ -x /etc/init.d/nginx ]; then
+                /etc/init.d/nginx start >/dev/null 2>&1 || true
+            fi
+            if ! nginx_running; then
+                "$NGINX_BIN" >/dev/null 2>&1 || true
+            fi ;;
         openrc)
             "$RC_UPDATE" add nginx default >/dev/null 2>&1 || true
             "$RC_SERVICE" nginx start >/dev/null 2>&1 || true ;;
@@ -1516,6 +1521,7 @@ _safe_delete_root(){
         *[[:space:]]*|*[!A-Za-z0-9._/@+~-]*|*/../*|*/..|*/./*|*/.) return 1 ;;
     esac
     [ -L "$d" ] && return 1
+    [ "${3:-}" = "purge" ] && return 0
     for n in $(site_names); do
         [ "$n" = "$self" ] && continue
         site_meta_load "$n" || continue
@@ -1911,6 +1917,90 @@ show_log(){
 }
 
 # ---------- 菜单 ----------
+uninstall_nginx(){
+    local mode="${1:-purge}" n r dup roots=() purge_roots=0
+    if ! nginx_available; then
+        info "本机未安装 nginx，无需卸载"
+        return 0
+    fi
+    if [ "$mode" = "purge" ]; then
+        for n in $(site_names); do
+            site_meta_load "$n" || continue
+            [ "$S_TYPE" = "static" ] || continue
+            [ -n "$S_ROOT" ] && [ -d "$S_ROOT" ] || continue
+            dup=0
+            for r in "${roots[@]}"; do
+                if [ "$r" = "$S_ROOT" ]; then dup=1; break; fi
+            done
+            [ "$dup" = "1" ] || roots+=("$S_ROOT")
+        done
+        echo
+        warn "卸载 nginx 会移除整个 nginx（含你自己在 /etc/nginx 下配置的其它网站）"
+        info "同时会删除 web.sh 管理的全部网站配置与记录（${WEB_ETC}）"
+    else
+        echo
+        warn "卸载 nginx 会移除整个 nginx（含你自己在 /etc/nginx 下配置的其它网站）"
+        info "同时会删除 web.sh 管理的全部网站配置与记录（${WEB_ETC}），网站文件保留"
+    fi
+    echo
+    _ask "输入 DELETE 确认卸载，其它取消： " || { info "已取消"; return 0; }
+    if [ "$(trim "${_ASK_VALUE:-}")" != "DELETE" ]; then
+        info "已取消"
+        return 0
+    fi
+    if [ "$mode" = "purge" ] && [ "${#roots[@]}" -gt 0 ]; then
+        echo
+        info "检测到以下网站文件目录："
+        for r in "${roots[@]}"; do
+            echo "    ${r}"
+        done
+        echo
+        if _ask "同时删除以上目录？输入 y 删除，其它保留： "; then
+            case "$(trim "${_ASK_VALUE:-}")" in
+                y|Y) purge_roots=1 ;;
+            esac
+        fi
+        [ "$purge_roots" = "1" ] || info "网站文件目录将保留"
+    fi
+    info "正在卸载 nginx，请稍候…"
+    case "$INIT" in
+        systemd)
+            timeout 15 systemctl stop nginx >/dev/null 2>&1 || true
+            timeout 15 systemctl disable nginx >/dev/null 2>&1 || true ;;
+        openrc)
+            timeout 15 "$RC_SERVICE" nginx stop >/dev/null 2>&1 || true
+            timeout 15 "$RC_UPDATE" del nginx default >/dev/null 2>&1 || true ;;
+        sysv)
+            [ -x /etc/init.d/nginx ] && timeout 15 /etc/init.d/nginx stop >/dev/null 2>&1 || true ;;
+    esac
+    for n in $(site_names); do
+        rm -f "${VHOST_DIR}/${SITE_CONF_PREFIX}${n}.conf" 2>/dev/null || true
+    done
+    rm -f "$SITE_META_DIR"/*.meta "$SITE_DISABLED_DIR"/*.conf 2>/dev/null || true
+    rmdir "$SITE_META_DIR" "$SITE_DISABLED_DIR" "$WEB_ETC" 2>/dev/null || true
+    if nginx_uninstall; then
+        ok "nginx 已卸载"
+    else
+        warn "nginx 卸载失败，请手动执行对应包管理器的卸载命令"
+    fi
+    if [ "$purge_roots" = "1" ]; then
+        for r in "${roots[@]}"; do
+            [ -d "$r" ] || continue
+            if _safe_delete_root "$r" "" purge; then
+                if rm -rf -- "$r" 2>/dev/null; then
+                    ok "已删除目录 ${r}"
+                else
+                    warn "删除目录失败：${r}"
+                fi
+            else
+                warn "目录受保护，已跳过：${r}"
+            fi
+        done
+    fi
+    detect_nginx_dir
+    return 0
+}
+
 install_menu(){
     need_root
     while :; do
@@ -1925,6 +2015,7 @@ install_menu(){
         hr
         mi 1 "安装 nginx" "按当前系统自动安装"
         mi 2 "卸载 nginx" "删除 nginx 和所有网站配置" "$RED"
+        mi 3 "卸载 nginx" "删除 nginx，仅保留网站文件" "$RED"
         mi_back
         _menu_read "请选择： " || return
         case "$_MENU_INPUT" in
@@ -1945,48 +2036,10 @@ install_menu(){
                     fi
                 fi
                 pause ;;
-            2)
-                if ! nginx_available; then
-                    info "本机未安装 nginx，无需卸载"
-                    pause
-                    continue
-                fi
-                echo
-                warn "卸载 nginx 会移除整个 nginx（含你自己在 /etc/nginx 下配置的其它网站）"
-                info "同时会删除 web.sh 管理的全部网站配置与记录（${WEB_ETC}）；网站文件目录会保留"
-                echo
-                _ask "输入 DELETE 确认卸载，其它取消： " || { info "已取消"; pause; continue; }
-                if [ "$(trim "${_ASK_VALUE:-}")" != "DELETE" ]; then
-                    info "已取消"
-                    pause
-                    continue
-                fi
-                info "正在卸载 nginx，请稍候…"
-                case "$INIT" in
-                    systemd)
-                        timeout 15 systemctl stop nginx >/dev/null 2>&1 || true
-                        timeout 15 systemctl disable nginx >/dev/null 2>&1 || true ;;
-                    openrc)
-                        timeout 15 "$RC_SERVICE" nginx stop >/dev/null 2>&1 || true
-                        timeout 15 "$RC_UPDATE" del nginx default >/dev/null 2>&1 || true ;;
-                    sysv)
-                        [ -x /etc/init.d/nginx ] && timeout 15 /etc/init.d/nginx stop >/dev/null 2>&1 || true ;;
-                esac
-                local n
-                for n in $(site_names); do
-                    rm -f "${VHOST_DIR}/${SITE_CONF_PREFIX}${n}.conf" 2>/dev/null || true
-                done
-                rm -f "$SITE_META_DIR"/*.meta "$SITE_DISABLED_DIR"/*.conf 2>/dev/null || true
-                rmdir "$SITE_META_DIR" "$SITE_DISABLED_DIR" "$WEB_ETC" 2>/dev/null || true
-                if nginx_uninstall; then
-                    ok "nginx 已卸载"
-                else
-                    warn "nginx 卸载失败，请手动执行对应包管理器的卸载命令"
-                fi
-                detect_nginx_dir
-                pause ;;
+            2) uninstall_nginx purge; pause ;;
+            3) uninstall_nginx files; pause ;;
             q|Q|0) return ;;
-            *) _bad_choice "输入 1 或 2" ;;
+            *) _bad_choice "输入 0-3" ;;
         esac
     done
 }
@@ -2198,14 +2251,17 @@ check_update(){
     fi
     real="$0"
     case "$real" in
-        */*|*.sh) ;;
-        *) real="" ;;
+        */*) ;;
+        *) command -v -- "$real" >/dev/null 2>&1 && real="$(command -v -- "$real")" ;;
     esac
     if [ -z "$real" ] || [ ! -f "$real" ]; then
         warn "无法定位当前脚本文件（可能通过管道运行）"
         info "请先下载到文件再运行：curl -fsSL -o web.sh ${url} && bash web.sh"
         rm -rf -- "$tmp" 2>/dev/null || true
         return 1
+    fi
+    if command -v readlink >/dev/null 2>&1; then
+        real="$(readlink -f -- "$real" 2>/dev/null || printf '%s' "$real")"
     fi
     real="$(cd "$(dirname "$real")" 2>/dev/null && pwd)/$(basename "$real")"
     base="$(basename "$real")"
@@ -2226,6 +2282,17 @@ check_update(){
     ensure_web_cmd
     rm -rf -- "$tmp" 2>/dev/null || true
     ok "已更新到 $remote（旧版备份在 ${real}.bak）"
+    run="$real"
+    if [ "${WEB_FROM_PIPE:-0}" = "1" ]; then
+        wb="${WEB_BIN:-/usr/local/bin/web}"
+        if [ -f "$wb" ] && grep -q "^VERSION=\"${remote}\"" "$wb" 2>/dev/null; then
+            run="$wb"
+        fi
+    fi
+    if [ -t 0 ] && [ -t 1 ] && [ -f "$run" ]; then
+        info "正在打开新版 ${remote}…"
+        exec bash "$run"
+    fi
     info "重新运行 ${base} 即可使用新版"
     return 0
 }
@@ -2507,7 +2574,8 @@ web.sh $VERSION — 独立 nginx 管理脚本（安装 / 启停 / 网站 / 反�
   · 反向代理支持 WebSocket。
   · 适配 LXC 容器：无 systemd 时自动改用 /etc/init.d/nginx 或直接进程方式，
     无 init 环境下容器重启后需重新启动 nginx。
-  · 卸载 nginx 会移除整个 nginx 软件包（含你自己配置的其它网站），需输入 DELETE 确认。
+  · 卸载 nginx（需输入 DELETE 确认）：主菜单 8 → 2 删除 nginx 和全部网站配置记录，
+    并可选择是否删除各静态网站的文件目录；主菜单 8 → 3 删除 nginx 和全部网站配置记录，仅保留网站文件。
   · 检测更新：主菜单 9 或 web check-update，从
     https://raw.githubusercontent.com/Eoyz369/WebinLXC/main/web.sh 拉取新版。
 EOF

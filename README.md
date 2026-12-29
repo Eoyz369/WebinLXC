@@ -1,6 +1,6 @@
 # web.sh
 
-![version](https://img.shields.io/badge/version-V0.8-2563eb)
+![version](https://img.shields.io/badge/version-V0.12-2563eb)
 ![platform](https://img.shields.io/badge/platform-Linux-16a34a)
 ![shell](https://img.shields.io/badge/shell-bash-0891b2)
 
@@ -62,7 +62,7 @@ web status | list | start | stop | restart | reload | test
 
 ## 更新
 
-菜单选 **9**，或执行 `web check-update`。发现新版本输入 `y` 自动更新，旧版备份为 `web.sh.bak`。
+菜单选 **9**，或执行 `web check-update`。发现新版本输入 `y` 自动更新（旧版备份为 `web.sh.bak`），更新后直接进入新版，不用退出重跑。
 
 ## 说明
 
@@ -70,4 +70,5 @@ web status | list | start | stop | restart | reload | test
 - 支持 Debian / Ubuntu / CentOS / Rocky / Alma / Fedora / Alpine / Arch / openSUSE。
 - LXC 容器没有 systemd 也能用。
 - 只写 `web-<网站名>.conf`，不动其它配置。
-- 删除网站：**1** → 网站编号 → **6**，会再问一次是否同时删除网站目录；卸载 nginx：**8** → **2**（需输入 `DELETE`）。
+- 删除网站：**1** → 网站编号 → **6**，会再问一次是否同时删除网站目录。
+- 卸载 nginx：**8** → **2** 删除 nginx 和全部网站配置（之后可选是否一并删除网站目录）；**8** → **3** 删除 nginx 和全部网站配置，仅保留网站文件。
