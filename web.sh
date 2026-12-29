@@ -1,5 +1,5 @@
 #!/bin/sh
-# web.sh V0.15 - nginx 管理脚本（安装 / 启停 / 网站 / 反向代理 / 部署 / 端口）
+# web.sh V0.16 - nginx 管理脚本（安装 / 启停 / 网站 / 反向代理 / 部署 / 端口）
 
 if [ -z "${BASH_VERSION:-}" ]; then
     _web_bash=""
@@ -61,7 +61,7 @@ if [ -n "${BASH_VERSION:-}" ]; then
 fi
 export LANG=C.UTF-8 LC_ALL=C.UTF-8
 
-VERSION="V0.15"
+VERSION="V0.16"
 
 # ---------- 更新地址 ----------
 UPDATE_URL="https://raw.githubusercontent.com/Eoyz369/WebinLXC/main/web.sh"
@@ -1936,7 +1936,7 @@ restore_backup(){
 }
 
 download_backup(){
-    local file="$1" dir base ip srv=""
+    local file="$1" dir base ip srv="" kind="" tdir="" ngx=""
     [ -f "$file" ] || { warn "备份文件不存在"; return 1; }
     dir="$(dirname "$file")"
     base="$(basename "$file")"
@@ -1945,22 +1945,69 @@ download_backup(){
     [ -n "$_DL_PORT" ] || { warn "没有可用端口"; return 1; }
     if command -v python3 >/dev/null 2>&1; then
         ( cd "$dir" && exec python3 -m http.server "$_DL_PORT" --bind 0.0.0.0 ) >/dev/null 2>&1 &
-        srv=$!
+        srv=$!; kind=python
     elif command -v python >/dev/null 2>&1 && python -c 'import http.server' >/dev/null 2>&1; then
         ( cd "$dir" && exec python -m http.server "$_DL_PORT" --bind 0.0.0.0 ) >/dev/null 2>&1 &
-        srv=$!
-    elif command -v busybox >/dev/null 2>&1; then
+        srv=$!; kind=python
+    fi
+    if [ -z "$srv" ]; then
+        ngx="$(nginx_bin_path 2>/dev/null || true)"
+        if [ -n "$ngx" ] && [ -x "$ngx" ]; then
+            tdir="$(mktemp -d 2>/dev/null || mktemp -d -t webdl)" || tdir=""
+            if [ -n "$tdir" ]; then
+                cat > "$tdir/dl.conf" <<EOF
+user root;
+worker_processes 1;
+daemon off;
+pid $tdir/nginx.pid;
+error_log $tdir/error.log warn;
+events { worker_connections 64; }
+http {
+    default_type application/octet-stream;
+    access_log off;
+    client_body_temp_path $tdir/body;
+    proxy_temp_path $tdir/proxy;
+    fastcgi_temp_path $tdir/fastcgi;
+    uwsgi_temp_path $tdir/uwsgi;
+    scgi_temp_path $tdir/scgi;
+    server {
+        listen $_DL_PORT;
+        root "$dir";
+    }
+}
+EOF
+                "$ngx" -p "$tdir" -c "$tdir/dl.conf" >/dev/null 2>&1 &
+                srv=$!; kind=nginx
+            fi
+        fi
+    fi
+    if [ -z "$srv" ] && command -v busybox >/dev/null 2>&1 && busybox --list 2>/dev/null | grep -qx httpd; then
         busybox httpd -f -p "$_DL_PORT" -h "$dir" >/dev/null 2>&1 &
-        srv=$!
-    else
-        warn "缺少 python3 / busybox，无法开启下载服务"
+        srv=$!; kind=busybox
+    fi
+    if [ -z "$srv" ] && command -v php >/dev/null 2>&1; then
+        ( cd "$dir" && exec php -S "0.0.0.0:$_DL_PORT" -t "$dir" ) >/dev/null 2>&1 &
+        srv=$!; kind=php
+    fi
+    if [ -z "$srv" ]; then
+        [ -n "$tdir" ] && rm -rf -- "$tdir" 2>/dev/null || true
+        warn "缺少 python3 / nginx / busybox / php，无法开启下载服务"
         info "备份文件：$file"
         info "可手动下载：scp root@<服务器IP>:${file} ."
         return 1
     fi
     sleep 0.6
-    if ! _port_listening "$_DL_PORT"; then
+    if [ "$kind" = "nginx" ]; then
+        if ! kill -0 "$srv" 2>/dev/null || ! _port_listening "$_DL_PORT"; then
+            kill "$srv" 2>/dev/null || true
+            [ -n "$tdir" ] && [ -f "$tdir/error.log" ] && warn "nginx 下载服务启动失败：$(tail -n 1 "$tdir/error.log" 2>/dev/null)"
+            [ -n "$tdir" ] && rm -rf -- "$tdir" 2>/dev/null || true
+            warn "下载服务启动失败"
+            return 1
+        fi
+    elif ! _port_listening "$_DL_PORT"; then
         kill "$srv" 2>/dev/null || true
+        [ -n "$tdir" ] && rm -rf -- "$tdir" 2>/dev/null || true
         warn "下载服务启动失败"
         return 1
     fi
@@ -1977,6 +2024,7 @@ download_backup(){
     _ask "下载完成后按回车停止服务： " || true
     kill "$srv" 2>/dev/null || true
     wait "$srv" 2>/dev/null || true
+    [ -n "$tdir" ] && rm -rf -- "$tdir" 2>/dev/null || true
     ok "下载服务已停止"
     return 0
 }
