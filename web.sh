@@ -1,5 +1,5 @@
 #!/bin/sh
-# web.sh V0.16 - nginx 管理脚本（安装 / 启停 / 网站 / 反向代理 / 部署 / 端口）
+# web.sh V0.17 - nginx 管理脚本（安装 / 启停 / 网站 / 反向代理 / 部署 / 端口）
 
 if [ -z "${BASH_VERSION:-}" ]; then
     _web_bash=""
@@ -61,7 +61,7 @@ if [ -n "${BASH_VERSION:-}" ]; then
 fi
 export LANG=C.UTF-8 LC_ALL=C.UTF-8
 
-VERSION="V0.16"
+VERSION="V0.17"
 
 # ---------- 更新地址 ----------
 UPDATE_URL="https://raw.githubusercontent.com/Eoyz369/WebinLXC/main/web.sh"
@@ -2123,8 +2123,17 @@ backup_site_entry(){
 }
 
 # ---------- 端口 / 状态 / 日志 ----------
+# 启用中的网站用到的端口（空格分隔，去重排序）
+_site_ports(){
+    local s
+    for s in $(site_names); do
+        [ -f "${VHOST_DIR}/${SITE_CONF_PREFIX}${s}.conf" ] || continue
+        ( site_meta_load "$s" >/dev/null 2>&1 && [ -n "${S_PORT:-}" ] && printf '%s\n' "$S_PORT" ) || true
+    done | sort -n -u | tr '\n' ' '
+}
+
 _listening_ports(){
-    local out=""
+    local out="" p hl="" res=""
     if command -v ss >/dev/null 2>&1; then
         out="$(ss -ltn 2>/dev/null | awk 'NR>1 { n=split($4,a,":"); print a[n] }' | sort -n -u | tr '\n' ' ')"
     fi
@@ -2132,7 +2141,47 @@ _listening_ports(){
         out="$(awk 'NR>1 && $4=="0A" { n=split($2,a,":"); print a[n] }' /proc/net/tcp /proc/net/tcp6 2>/dev/null | while read -r h; do [ -n "$h" ] && printf '%d\n' "0x$h" 2>/dev/null || true; done | sort -n -u | tr '\n' ' ')"
     fi
     out="${out% }"
-    if [ -n "$out" ]; then printf '%s' "$out"; else printf '（无）'; fi
+    [ -n "$out" ] || { printf '（无）'; return 0; }
+    hl=" $(_site_ports) "
+    for p in $out; do
+        case "$hl" in
+            *" $p "*) res="$res ${BOLD}${GREEN}${p}${RESET}" ;;
+            *) res="$res $p" ;;
+        esac
+    done
+    printf '%s' "${res# }"
+}
+
+# nginx 进程占用：内存（所有 nginx 进程 RSS 之和）+ CPU（0.5 秒瞬时采样）
+_nginx_res(){
+    local d p comm rss pids="" total=0 t t1=0 t2=0 hz=100 dlt=0 cpu memtxt=""
+    for d in /proc/[0-9]*; do
+        [ -r "$d/comm" ] || continue
+        IFS= read -r comm < "$d/comm" 2>/dev/null || continue
+        case "$comm" in nginx|nginx:*) ;; *) continue ;; esac
+        rss="$(awk '/^VmRSS:/{print $2}' "$d/status" 2>/dev/null)"
+        case "$rss" in ''|*[!0-9]*) rss=0 ;; esac
+        total=$((total + rss))
+        pids="$pids ${d#/proc/}"
+    done
+    [ -n "$pids" ] || return 1
+    hz="$(getconf CLK_TCK 2>/dev/null || echo 100)"
+    case "$hz" in ''|*[!0-9]*|0) hz=100 ;; esac
+    for p in $pids; do
+        t="$(awk '{ i=index($0,")"); s=substr($0,i+2); split(s,a," "); print a[12]+a[13] }' "/proc/$p/stat" 2>/dev/null)"
+        case "$t" in ''|*[!0-9]*) t=0 ;; esac
+        t1=$((t1 + t))
+    done
+    sleep 0.5
+    for p in $pids; do
+        t="$(awk '{ i=index($0,")"); s=substr($0,i+2); split(s,a," "); print a[12]+a[13] }' "/proc/$p/stat" 2>/dev/null)"
+        case "$t" in ''|*[!0-9]*) t=0 ;; esac
+        t2=$((t2 + t))
+    done
+    dlt=$((t2 - t1)); [ "$dlt" -lt 0 ] && dlt=0
+    cpu="$(awk -v d="$dlt" -v hz="$hz" 'BEGIN{ printf "%.0f", d*100/(hz*0.5) }')"
+    [ "$total" -gt 0 ] && memtxt="$(awk -v k="$total" 'BEGIN{ if (k>=1024) printf "%.1f MB", k/1024; else printf "%d KB", k }')"
+    printf '内存 %s · CPU %s%%' "${memtxt:-0 KB}" "$cpu"
 }
 
 show_overview(){
@@ -2161,6 +2210,9 @@ show_overview(){
             else
                 kv "运行状态" "$(status_dot 1) ${GREEN}运行中${RESET}"
             fi
+            local res
+            res="$(_nginx_res 2>/dev/null || true)"
+            [ -n "$res" ] && kv "资源占用" "$res"
         else
             kv "运行状态" "$(status_dot 0) ${RED}未运行${RESET}"
         fi
@@ -2341,6 +2393,9 @@ service_menu(){
             else
                 kv "运行状态" "$(status_dot 1) ${GREEN}运行中${RESET}"
             fi
+            local res
+            res="$(_nginx_res 2>/dev/null || true)"
+            [ -n "$res" ] && kv "资源占用" "$res"
         else
             kv "运行状态" "$(status_dot 0) ${RED}未运行${RESET}"
         fi
@@ -2793,7 +2848,7 @@ menu(){
     need_root
     while :; do
         _clear
-        local env_tag="" ip="" pid=""
+        local env_tag="" ip="" pid="" res=""
         [ "$IS_CONTAINER" = "1" ] && env_tag=" · 容器"
         panel "nginx 管理面板"
         kv "系统" "${OS}${VER:+ ${VER}}${env_tag} · $(_init_label)"
@@ -2801,6 +2856,8 @@ menu(){
             pid="$(nginx_pid)"
             if nginx_running; then
                 kv "nginx" "$(status_dot 1) ${GREEN}运行中${RESET}  ${DIM}$(nginx_version)${pid:+ · PID $pid}${RESET}"
+                res="$(_nginx_res 2>/dev/null || true)"
+                [ -n "$res" ] && kv "资源" "$res"
             else
                 kv "nginx" "$(status_dot 0) ${RED}未运行${RESET}  ${DIM}$(nginx_version)${RESET}"
             fi

@@ -1,6 +1,6 @@
 # web.sh
 
-![version](https://img.shields.io/badge/version-V0.16-2563eb)
+![version](https://img.shields.io/badge/version-V0.17-2563eb)
 ![platform](https://img.shields.io/badge/platform-Linux-16a34a)
 ![shell](https://img.shields.io/badge/shell-bash-0891b2)
 
@@ -83,3 +83,4 @@ web status | list | start | stop | restart | reload | test
 - 只写 `web-<网站名>.conf`，不动其它配置。
 - 删除网站：**1** → 网站编号 → **8**（反向代理是 **6**），会再问一次是否同时删除网站目录。
 - 卸载 nginx：**8** → **2** 删除 nginx 和全部网站配置（之后可选是否一并删除网站目录）；**8** → **3** 删除 nginx 和全部网站配置，仅保留网站文件。
+- 主菜单「监听」里绿色加粗的是网站用的端口；nginx 运行中会显示内存和 CPU 占用。
