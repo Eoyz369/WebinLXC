@@ -798,7 +798,7 @@ site_conf_file(){
 
 # 校验：名称 / 域名 / 端口 / 路径 / 后端地址
 is_valid_name(){
-    local n="$1" i c
+    local n="$1" i c code
     [ -n "$n" ] || return 1
     [ "${#n}" -le 40 ] || return 1
     case "$n" in
@@ -808,7 +808,10 @@ is_valid_name(){
         c="${n:i:1}"
         case "$c" in
             [A-Za-z0-9._-]) ;;
-            [ -~]) return 1 ;;
+            *)
+                code="$(printf '%d' "'$c" 2>/dev/null || echo 0)"
+                [ "$code" -ge 128 ] 2>/dev/null || return 1
+                ;;
         esac
     done
     return 0
@@ -962,7 +965,9 @@ site_render_conf(){
     printf '# managed by web.sh - site: %s (type: %s)\n' "$name" "$S_TYPE"
     printf '# 由 web.sh 生成；改网站请用 web.sh 菜单，不要手改本文件。\n'
     if [ "$S_TYPE" = "proxy" ]; then
-        slug="$(printf '%s' "$name" | tr '.-' '__')"
+        slug="$(printf '%s' "$name" | tr -c 'A-Za-z0-9' '_' | tr -s '_' | sed 's/^_*//; s/_*$//')"
+        [ -n "$slug" ] || slug="site"
+        slug="${slug}_$(printf '%s' "$name" | cksum | awk '{print $1}')"
         if [ "$S_WS" = "1" ]; then
             printf 'map $http_upgrade $web_ws_%s {\n' "$slug"
             printf '    default upgrade;\n'
@@ -1184,7 +1189,7 @@ create_site(){
 
     echo
     kv "网站名称" "$name"
-    kv "类型" "$type"
+    if [ "$type" = "static" ]; then kv "类型" "静态网站"; else kv "类型" "反向代理"; fi
     kv "域名" "$domain"
     kv "监听端口" "$port"
     if [ "$type" = "static" ]; then
@@ -1361,6 +1366,63 @@ toggle_site(){
     fi
 }
 
+rename_site(){
+    local old="$1" new="" disabled=0 old_conf new_conf bak
+    site_meta_load "$old" || return 1
+    old_conf="$(site_conf_file "$old")"
+    [ -f "$SITE_DISABLED_DIR/${SITE_CONF_PREFIX}${old}.conf" ] && disabled=1
+    [ -f "$old_conf" ] || disabled=1
+    echo
+    kv "网站名称" "$old"
+    while :; do
+        _ask "  新名称（回车取消）： " || return 0
+        new="$(trim "${_ASK_VALUE:-}")"
+        [ -n "$new" ] || { info "已取消"; return 0; }
+        [ "$new" = "$old" ] && { info "名称未变化"; return 0; }
+        if ! is_valid_name "$new"; then
+            warn "名称只支持中文、字母、数字和 . _ -，不能有空格，最长 40 字"
+            continue
+        fi
+        [ -e "$SITE_META_DIR/${new}.meta" ] && { warn "已有同名网站：${new}"; continue; }
+        break
+    done
+    bak="$SITE_META_DIR/.${old}.meta.bak.$$"
+    cp -f "$SITE_META_DIR/${old}.meta" "$bak" 2>/dev/null || true
+    if ! site_meta_write "$new" "$S_TYPE" "$S_DOMAIN" "$S_PORT" "$S_ROOT" "$S_UPSTREAM" "$S_WS" "${S_SPA:-0}"; then
+        warn "改名失败"
+        rm -f "$SITE_META_DIR/${new}.meta" "$bak" 2>/dev/null
+        return 1
+    fi
+    if [ "$disabled" = "1" ]; then
+        if [ -f "$SITE_DISABLED_DIR/${SITE_CONF_PREFIX}${old}.conf" ]; then
+            mv -f "$SITE_DISABLED_DIR/${SITE_CONF_PREFIX}${old}.conf" "$SITE_DISABLED_DIR/${SITE_CONF_PREFIX}${new}.conf" 2>/dev/null || true
+        fi
+        rm -f "$SITE_META_DIR/${old}.meta" "$bak" 2>/dev/null
+        ok "已改名为 ${new}"
+        return 0
+    fi
+    new_conf="$(site_conf_file "$new")"
+    if ! write_site_conf "$new"; then
+        rm -f "$SITE_META_DIR/${new}.meta" 2>/dev/null
+        mv -f "$bak" "$SITE_META_DIR/${old}.meta" 2>/dev/null || true
+        warn "改名失败，已恢复原名"
+        return 1
+    fi
+    rm -f "$old_conf" 2>/dev/null || true
+    if ! nginx_reload; then
+        rm -f "$new_conf" 2>/dev/null || true
+        mv -f "$bak" "$SITE_META_DIR/${old}.meta" 2>/dev/null || true
+        rm -f "$SITE_META_DIR/${new}.meta" 2>/dev/null
+        write_site_conf "$old" >/dev/null 2>&1 || true
+        nginx_reload >/dev/null 2>&1 || true
+        warn "改名失败，已恢复原名"
+        return 1
+    fi
+    rm -f "$SITE_META_DIR/${old}.meta" "$bak" 2>/dev/null
+    ok "已改名为 ${new}"
+    return 0
+}
+
 delete_site(){
     local name="$1" conf dis
     site_meta_load "$name" || return 1
@@ -1368,7 +1430,7 @@ delete_site(){
     dis="$SITE_DISABLED_DIR/${SITE_CONF_PREFIX}${name}.conf"
     echo
     kv "网站名称" "$name"
-    kv "类型" "$S_TYPE"
+    if [ "$S_TYPE" = "static" ]; then kv "类型" "静态网站"; else kv "类型" "反向代理"; fi
     kv "域名" "$S_DOMAIN"
     kv "监听端口" "$S_PORT"
     if [ "$S_TYPE" = "static" ]; then
@@ -1858,7 +1920,7 @@ site_menu(){
         list_sites
         echo
         hr
-        echo "  输入网站编号进入管理（编辑 / 启停 / 端口 / 配置 / 删除）"
+        echo "  输入网站编号进入管理（编辑 / 启停 / 端口 / 配置 / 改名 / 删除）"
         mi_back
         echo
         _menu_read "请输入网站编号： " || return
@@ -1901,7 +1963,8 @@ site_manage(){
         hr
         mi2 1 "编辑网站" 2 "启用 / 停用"
         mi2 3 "改端口" 4 "查看配置"
-        mi 5 "删除网站" "删除网站配置和记录" "$RED"
+        mi 5 "重命名" "给网站换个名字"
+        mi 6 "删除网站" "删除网站配置和记录" "$RED"
         mi_back
         _menu_read "请选择： " || return 0
         case "$_MENU_INPUT" in
@@ -1922,12 +1985,13 @@ site_manage(){
                 fi
                 echo
                 pause ;;
-            5)
+            5) rename_site "$name"; pause; return 0 ;;
+            6)
                 delete_site "$name"
                 pause
                 return 0 ;;
             0|q|Q) return 0 ;;
-            *) _bad_choice "输入 0-5" ;;
+            *) _bad_choice "输入 0-6" ;;
         esac
     done
 }
@@ -2189,12 +2253,6 @@ port_menu(){
             3)
                 _clear
                 panel "系统监听端口"
-         check_port_conflicts
-                echo
-                pause ;;
-            3)
-                _clear
-                panel "系统监听端口"
                 echo "  $(_listening_ports)"
                 echo
                 pause ;;
@@ -2357,4 +2415,11 @@ main(){
         test) nginx_test ;;
         reload) need_root; nginx_reload && ok "nginx 已重载" || exit 1 ;;
         check-update|update) check_update ;;
-   
+        *) usage; exit 1 ;;
+    esac
+}
+
+# 允许测试时 source（WEB_LIB=1）而不自动执行主流程
+if [ "${WEB_LIB:-0}" != "1" ]; then
+    main "$@"
+fi
